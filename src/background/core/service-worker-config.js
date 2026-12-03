@@ -101,7 +101,7 @@
    */
   const VERSION_INFO = Object.freeze({
     /** Current version of the service worker */
-    VERSION: '4.1.0',
+    VERSION: '4.1.1',
 
     /** Build timestamp (will be set during build process) */
     BUILD_TIMESTAMP: new Date().toISOString(),
