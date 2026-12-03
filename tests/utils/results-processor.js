@@ -92,7 +92,8 @@ module.exports = (results) => {
       nodeVersion: process.version,
       platform: process.platform,
       arch: process.arch
-    }
+    },
+    failures: analyzeFailures(results)
   };
 
   // Write detailed report
@@ -111,6 +112,16 @@ module.exports = (results) => {
   fs.writeFileSync(
     path.join(reportsDir, 'test-summary.md'),
     markdownReport
+  );
+
+  // Write detailed failures report
+  fs.writeFileSync(
+    path.join(reportsDir, 'test-failures.json'),
+    JSON.stringify(report.failures, null, 2)
+  );
+  fs.writeFileSync(
+    path.join(reportsDir, 'test-failures.md'),
+    generateFailuresMarkdown(report.failures, report.timestamp)
   );
 
   // Console output for CI
@@ -167,4 +178,113 @@ ${Object.entries(categories).map(([category, stats]) =>
 - **Node Version**: ${report.ciEnvironment.nodeVersion}
 - **Platform**: ${report.ciEnvironment.platform} ${report.ciEnvironment.arch}
 `;
+}
+
+/**
+ * Analyze failed tests and categorize root causes
+ * @param {Object} results - Jest aggregated results
+ * @returns {Object} failure analysis with categories, priorities and impacts
+ */
+function analyzeFailures(results) {
+  const failures = [];
+  const stats = {
+    countsByCause: {},
+    countsByPriority: { P0: 0, P1: 0, P2: 0 },
+    countsByImpact: {}
+  };
+
+  for (const suite of results.testResults) {
+    const file = suite.testFilePath;
+    for (const test of suite.testResults) {
+      if (test.status !== 'failed') continue;
+      const messages = (test.failureDetails || test.failureMessages || []).map(m => (typeof m === 'string' ? m : JSON.stringify(m))).join('\n');
+      const cause = classifyFailure(messages);
+      const priority = prioritize(file);
+      const impact = impactArea(file);
+
+      failures.push({
+        name: test.fullName,
+        file,
+        ancestorTitles: test.ancestorTitles,
+        title: test.title,
+        cause,
+        priority,
+        impact,
+        message: messages
+      });
+
+      stats.countsByCause[cause] = (stats.countsByCause[cause] || 0) + 1;
+      stats.countsByPriority[priority] = (stats.countsByPriority[priority] || 0) + 1;
+      stats.countsByImpact[impact] = (stats.countsByImpact[impact] || 0) + 1;
+    }
+  }
+
+  return { failures, stats };
+}
+
+/**
+ * Classify failure cause by message content
+ * @param {string} msg - failure message
+ * @returns {string} category identifier
+ */
+function classifyFailure(msg) {
+  const m = msg.toLowerCase();
+  if (/timeout|etimedout|ontimeout/.test(m)) return 'network-timeout';
+  if (/network error|econn|fetch failed|xhr/i.test(m)) return 'network-error';
+  if (/expect\(.*\)\.to|assert|received.*expected/.test(m)) return 'data-validation-failed';
+  if (/typeerror|referenceerror|cannot read properties|is not a function/.test(m)) return 'interface-exception';
+  if (/syntaxerror|unexpected token|parser/.test(m)) return 'syntax-error';
+  if (/securityerror|uri validation|unauthorized protocol|suspicious domain/.test(m)) return 'security-validation';
+  if (/download failed|downloads\.download|blob url|revokeobjecturl/.test(m)) return 'download-error';
+  return 'unknown';
+}
+
+/**
+ * Assign priority based on file path
+ * @param {string} file - test file path
+ * @returns {('P0'|'P1'|'P2')} priority
+ */
+function prioritize(file) {
+  if (/src\/background\/(converters\/turndown-manager|download\/download-manager|production-service-worker)\.js/.test(file)) return 'P0';
+  if (/src\/background\/(core|api|service-worker)\//.test(file)) return 'P1';
+  return 'P2';
+}
+
+/**
+ * Map file path to impact area
+ * @param {string} file - test file path
+ * @returns {string} impact area label
+ */
+function impactArea(file) {
+  if (/turndown-manager/.test(file)) return 'Markdown转换';
+  if (/download-manager/.test(file)) return '图片下载';
+  if (/service-worker|production-service-worker/.test(file)) return '后台管线';
+  if (/security-validator|error-handling/.test(file)) return '安全校验';
+  if (/browser-api/.test(file)) return '浏览器API';
+  return '其他模块';
+}
+
+/**
+ * Generate markdown for failures report
+ * @param {Object} failuresReport - failures and stats
+ * @param {string} timestamp - report time
+ * @returns {string} markdown content
+ */
+function generateFailuresMarkdown(failuresReport, timestamp) {
+  const { failures, stats } = failuresReport;
+  const lines = [];
+  lines.push(`# Failed Test Analysis`);
+  lines.push(`Generated: ${timestamp}`);
+  lines.push(`\n## Statistics`);
+  lines.push(`- By Cause: ${Object.entries(stats.countsByCause).map(([k,v]) => `${k}=${v}`).join(', ')}`);
+  lines.push(`- By Priority: ${Object.entries(stats.countsByPriority).map(([k,v]) => `${k}=${v}`).join(', ')}`);
+  lines.push(`- By Impact: ${Object.entries(stats.countsByImpact).map(([k,v]) => `${k}=${v}`).join(', ')}`);
+  lines.push(`\n## Failures`);
+  failures.forEach(f => {
+    lines.push(`- [${f.priority}] (${f.impact}) ${f.name}`);
+    lines.push(`  File: ${f.file}`);
+    lines.push(`  Cause: ${f.cause}`);
+    lines.push(`  Message: \n\n${f.message}\n`);
+  });
+  return lines.join('\n');
 }

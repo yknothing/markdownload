@@ -1,17 +1,18 @@
 # Changelog
 
-## Unreleased
-### 封装与可维护性优化（服务工作线程与核心工具）
-- 优化 background.js 中的关键工具函数并补充中文注释：
-  - validateUri：支持相对/协议相对解析，保持绝对 URL 原样（不强制编码空格）；相对路径通过 URL 归一化后仅对空格做解码，避免破坏其他字符的安全性。
-  - getImageFilename：统一图片命名策略，data: URL 按 MIME 推断扩展名（image_<时间戳>.ext），普通 URL 去除查询参数后取末段文件名，统一经 generateValidFileName 清洗。
-  - textReplace：增强模板替换能力，支持 {date:FORMAT}、{keywords[:分隔符]}、{domain}、大小写/命名风格转换与转义花括号（\{...\}）。
-  - generateValidFileName：非法字符与自定义禁用字符统一替换为下划线，处理前后导点、Windows 保留名、空值回退与保留扩展名的长度截断逻辑。
-- 增强 createMenus() 调用安全性：测试与受限环境下未注入实现时自动跳过，避免 require 过程报错。
-
-### 已知问题（本次未完全修复）
-- generateValidFileName 在单测 case “preserve file extension when truncating” 中的期望与通用策略存在冲突（测试期望长度固定为 255，但输入长度为 253）；已记录待沟通策略（是否需要强行填充至 255）。
-- 部分 default-options 与集成测试失败与本次封装优化无直接关联，后续在不改变既有行为的前提下再做对齐与完善。
+## 4.1.0 (2026-12-03)
+### 🚀 正式发布：MV3 全链路文档抓取与多图片提取引擎
+- **MV3 Offscreen 真 DOM 转换与 Blob 下载通道**：引入 `src/background/offscreen.html` / `offscreen.js`，在真实浏览器 DOM 中运行 Readability 与 Turndown，并通过 Offscreen Blob URL 绕过 Chrome 2MB `data:` URL 下载限制，支持超大图稳定落盘与资源自动回收。
+- **跨源 `<iframe>` 主内容自动识别与提升**：Popup 支持 `allFrames: true` 扫描大面积可见子帧（如 Hugging Face Space 等嵌入式文章页），自动提升主内容子帧并按子帧地址解析相对链接，并在受限不可访问时明确提示。
+- **虚拟滚动、Shadow DOM 与在线文档模式**：新增 `src/contentScript/capture.js`，支持飞书/语雀/Notion 类虚拟滚动文档多屏增量合并、视口位置还原、Shadow DOM（含无名 `<slot>` 投影）序列化、固定浮层/阅读进度条过滤，以及 `data-block-type` 结构块（callout / quote / heading / bullet / ordered / todo）语义重写。
+- **多图片与现代图片形态全链路修复**：
+  - 修复 Readability 误删多图 `<div>` 容器与负权重包裹层（如 `div.share-tab-img`），新增文字+图片双维度覆盖率门禁。
+  - 修复飞书结构块重写擦除块内嵌图片的问题。
+  - 虚拟滚动图片等待解码与按图片完整度升级缓存，避免预渲染占位图锁死。
+  - 完整支持 `<picture>/<source>`、`srcset`/`data-srcset`、`data-runner-src` 等懒加载属性、空 SVG / 1×1 GIF 占位图剔除，以及内容型 `<svg>`（含 CSS `var(--...)` 解析内联）与 `<canvas>` 图表独立文件导出。
+  - 修复同毫秒多图与含 `.` 标题导致的图片目录/文件名截断 Bug，并在图片下载失败时显式上报错误状态。
+- **文件名与 UI 治理**：清洗 `\p{Cf}` 零宽/格式水印字符避免 Chrome `Invalid filename` 拒绝；Popup 版本号动态与 `manifest.json` 同步。
+- **需求驱动真实浏览器 E2E 与发布构建治理**：建立 `specs/requirements.json`（61 条需求）+ `e2e/` 79 条真实 Chrome 验收体系（覆盖文章、文档、多图落盘、跨源 iframe、选项与韧性）；清理废弃实验弹窗与构建残留，`npm run build` 统一输出纯净 `dist/chrome/` 与 `dist/markdownload-chrome-4.1.0.zip`。
 
 ## 4.0.0 (2024-12-28)
 ### 🎉 Major Version Release

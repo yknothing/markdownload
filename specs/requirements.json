@@ -1,0 +1,582 @@
+{
+  "version": 1,
+  "updatedAt": "2026-10-30",
+  "statusLegend": {
+    "implemented": "运行时已实现。重构必须原样保住，对应用例必须绿。",
+    "partial": "部分实现或有条件可用。对应用例断言已成立的那部分，缺口写进 notes。",
+    "gap": "文档/UI 已承诺，运行时未实现。对应用例当前必须红，作为重构的验收标准。"
+  },
+  "domains": {
+    "CAP": "抓取：从页面到可转换的 DOM",
+    "CONV": "转换：DOM 到 Markdown",
+    "DL": "下载：从 Markdown 到磁盘文件",
+    "OPT": "选项契约：改设置必须改变输出",
+    "ENTRY": "入口：用户如何触发这个扩展",
+    "META": "模板：frontmatter / backmatter / 标题模板",
+    "NFR": "非功能：性能、兼容、安全、体验"
+  },
+  "requirements": [
+    {
+      "id": "REQ-CAP-001",
+      "domain": "CAP",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "打开 popup 后自动提取当前标签页并生成 Markdown 预览，无需二次点击。",
+      "acceptance": "打开 popup 后 8 秒内预览区非空，且显示当前页标题。",
+      "source": "user-guide.md:3, src/popup/optimized-popup.js:551"
+    },
+    {
+      "id": "REQ-CAP-002",
+      "domain": "CAP",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "输出不得包含站点导航、页脚、侧栏推荐等外围内容。",
+      "acceptance": "下载文件里不出现夹具中标记为外围的文案。",
+      "source": "user-guide.md:5"
+    },
+    {
+      "id": "REQ-CAP-003",
+      "domain": "CAP",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "虚拟滚动文档（只挂载视口附近块）必须抓全，不能只得到当前一屏。",
+      "acceptance": "30 块文档，下载文件包含全部 30 个块标记。",
+      "source": "2026-10-22 飞书 wiki 缺陷"
+    },
+    {
+      "id": "REQ-CAP-004",
+      "domain": "CAP",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "静态长文档不得因抓取策略产生重复块或丢块。",
+      "acceptance": "200 块静态文档，每个标记恰好出现一次。",
+      "source": "capture.js 回归"
+    },
+    {
+      "id": "REQ-CAP-005",
+      "domain": "CAP",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "Shadow DOM 内的正文必须被抓取；未渲染的 light DOM 不得混入。",
+      "acceptance": "shadow root 内标记出现一次，light DOM 诱饵标记不出现。",
+      "source": "capture.js serializeNode"
+    },
+    {
+      "id": "REQ-CAP-006",
+      "domain": "CAP",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "文档中合法的重复段落必须原样保留，不得被当作滚动重复删除。",
+      "acceptance": "同一段落在同一屏内出现 3 次，输出中仍是 3 次。",
+      "source": "capture.js 按屏去重"
+    },
+    {
+      "id": "REQ-CAP-007",
+      "domain": "CAP",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "懒加载图片必须取 data-src 等真实地址，而不是占位图。",
+      "acceptance": "输出图片地址指向真实图片，不指向 placeholder。",
+      "source": "offscreen.js:197"
+    },
+    {
+      "id": "REQ-CAP-008",
+      "domain": "CAP",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "页面有选中文本时，用户可以选择只剪藏选区。",
+      "acceptance": "选中一段后打开 popup，存在选区选项；选择后输出只含该段。",
+      "source": "user-guide.md:8",
+      "notes": "popup 只读 options.clipSelection，而选项里没有这个键，恒为 false；popup 也无选区 UI。"
+    },
+    {
+      "id": "REQ-CAP-009",
+      "domain": "CAP",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "抓取结束后页面滚动位置必须还原，不能把用户弹回顶部。",
+      "acceptance": "抓取前后滚动容器的 scrollTop 差值在 2px 内。",
+      "source": "capture.js finally 分支"
+    },
+    {
+      "id": "REQ-CAP-010",
+      "domain": "CAP",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "滚动抓取必须有硬上限，不得在超大页面上无限滚动。",
+      "acceptance": "400 块文档在 30 秒内完成，且不超时。",
+      "source": "capture.js MAX_STEPS / TIME_BUDGET_MS"
+    },
+    {
+      "id": "REQ-CAP-011",
+      "domain": "CAP",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "文档块即使包在 comment 之类的外壳 class 里、或单元格是 button，也必须留下；块外面的导航和分享按钮仍然要去掉。",
+      "acceptance": "高亮块和按钮单元格里的标记出现，侧栏和分享按钮的标记不出现。",
+      "source": "offscreen.js stripBoilerplate"
+    },
+    {
+      "id": "REQ-CAP-012",
+      "domain": "CAP",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "视口停在虚拟列表一端、且预渲染区比一步滚动更宽时，仍然要滚完整篇，不能只留下这一屏。",
+      "acceptance": "页面停在底部时，第一块和最后一块都在输出里，侧栏和工具条不在。",
+      "source": "capture.js probeNewBlocks"
+    },
+    {
+      "id": "REQ-CAP-013",
+      "domain": "CAP",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "页面主体位于跨源 iframe（如嵌入式文档或 Hugging Face Space）时，必须抓取子 frame 的正文与图表，并基于子 frame 地址解析相对链接。",
+      "acceptance": "跨源 iframe 主体页的正文与图表完整输出，相对图片解析到子 frame 源。",
+      "source": "optimized-popup.js allFrames capture"
+    },
+    {
+      "id": "REQ-CONV-001",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "正文首部必须出现 H1 标题。",
+      "acceptance": "下载文件前若干行存在 `# ` 开头的标题行。",
+      "source": "offscreen.js:350"
+    },
+    {
+      "id": "REQ-CONV-002",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "段落必须转为 Markdown 段落，段间空行。",
+      "acceptance": "两段正文之间存在空行，且段落文字完整。",
+      "source": "turndown 默认规则"
+    },
+    {
+      "id": "REQ-CONV-003",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "标题层级 h1-h6 必须保留。",
+      "acceptance": "输出中存在 `## ` 与 `### ` 层级。",
+      "source": "turndown 默认规则"
+    },
+    {
+      "id": "REQ-CONV-004",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "有序/无序列表必须转为 Markdown 列表，嵌套层级正确。",
+      "acceptance": "嵌套列表项带缩进且文字各出现一次。",
+      "source": "turndown 默认规则"
+    },
+    {
+      "id": "REQ-CONV-005",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "HTML 表格必须转为 GFM 表格，保留表头与分隔行。",
+      "acceptance": "输出存在 `| 列 | 列 |` 表头行与 `| --- | --- |` 分隔行。",
+      "source": "offscreen.js:225, turndown-plugin-gfm"
+    },
+    {
+      "id": "REQ-CONV-006",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "代码块必须转为围栏代码块并保留语言标记。",
+      "acceptance": "输出存在带语言标记的围栏代码块（标记与页面声明的语言一致，js/javascript 视为同一语言），且代码内容完整。",
+      "source": "offscreen.js:286"
+    },
+    {
+      "id": "REQ-CONV-007",
+      "domain": "CONV",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "行内 code 必须用反引号包裹。",
+      "acceptance": "输出存在 `inline_code` 形式。",
+      "source": "turndown 默认规则"
+    },
+    {
+      "id": "REQ-CONV-008",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "链接必须转为 Markdown 链接，相对路径解析为绝对地址。",
+      "acceptance": "输出链接地址以 http 开头，不出现 chrome-extension://。",
+      "source": "offscreen.js absolutize"
+    },
+    {
+      "id": "REQ-CONV-009",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "图片必须转为 Markdown 图片，相对路径解析为绝对地址。",
+      "acceptance": "输出 `![alt](http...)`，不出现 chrome-extension://。",
+      "source": "offscreen.js:239"
+    },
+    {
+      "id": "REQ-CONV-010",
+      "domain": "CONV",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "引用块必须转为 `> ` 前缀。",
+      "acceptance": "输出存在以 `> ` 开头的行。",
+      "source": "turndown 默认规则"
+    },
+    {
+      "id": "REQ-CONV-011",
+      "domain": "CONV",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "分隔线必须转为选项指定的符号。",
+      "acceptance": "默认输出存在 `___` 分隔线。",
+      "source": "offscreen.js:214"
+    },
+    {
+      "id": "REQ-CONV-012",
+      "domain": "CONV",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "HTML 实体必须解码为字符。",
+      "acceptance": "输出中不出现 `&amp;` / `&nbsp;` 字面量。",
+      "source": "turndown 默认规则"
+    },
+    {
+      "id": "REQ-CONV-013",
+      "domain": "CONV",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "linkStyle=referenced 时链接转为脚注式。",
+      "acceptance": "输出存在 `[文字][1]` 与 `[1]: http...` 定义行。",
+      "source": "options.html:270"
+    },
+    {
+      "id": "REQ-CONV-014",
+      "domain": "CONV",
+      "priority": "P2",
+      "status": "gap",
+      "statement": "linkStyle=stripLinks 时只保留链接文字。",
+      "acceptance": "输出不含 `](`，只含链接文字。",
+      "source": "options.html:276",
+      "notes": "Chrome 离屏路径未实现 stripLinks，Turndown 不认该值，退化为 inlined。"
+    },
+    {
+      "id": "REQ-CONV-015",
+      "domain": "CONV",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "带 data-block-type 的标题、列表和高亮块必须收成对应的 Markdown，不能把符号和句子拆成两行。",
+      "acceptance": "标题是 # 前缀，列表符号和句子在同一行，高亮块的图标和正文在同一行。",
+      "source": "offscreen.js rewriteFeishuBlocks"
+    },
+    {
+      "id": "REQ-CONV-016",
+      "domain": "CONV",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "图片有可用的网络地址时必须用网络地址；只有超长 data URL 时，正文用短文件名，不能把整段 base64 写进 Markdown。",
+      "acceptance": "data-url 是长 base64 且 src 是 http 时输出 http；仅有长 data URL 时输出不含 data:image，并落成图片文件。",
+      "source": "offscreen.js pickImageSrc"
+    },
+    {
+      "id": "REQ-CONV-017",
+      "domain": "CONV",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "只有 blob 地址的正文图必须收成图片文件，不能把 blob 地址写进 Markdown。",
+      "acceptance": "输出不含 blob:，图片文件落在下载目录。",
+      "source": "capture.js snapshotBlobImages"
+    },
+    {
+      "id": "REQ-CONV-018",
+      "domain": "CONV",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "多图片与现代图片形态（连续 div 多图、块内嵌图、虚拟滚动延迟解码多图、picture/srcset/SVG 占位图、带负面 class 的正文大图、内联 SVG/Canvas 图表、同毫秒与超大位图）不得丢失，且全部有效落盘。",
+      "acceptance": "各场景全部图片与图表出现在 Markdown 中，外置文件全部真实落盘且文件头有效。",
+      "source": "capture.js / offscreen.js / production-service-worker.js"
+    },
+    {
+      "id": "REQ-DL-001",
+      "domain": "DL",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "文件名由页面标题生成，以 .md 结尾，不是 download.md。",
+      "acceptance": "下载目录出现以页面标题命名的 .md 文件。",
+      "source": "user-guide.md:3, production-service-worker.js:1482"
+    },
+    {
+      "id": "REQ-DL-002",
+      "domain": "DL",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "子目录设置生效，文件落在 Downloads/<子目录>/。",
+      "acceptance": "设置 mdClipsFolder 后，文件出现在该子目录下。",
+      "source": "user-guide.md:58",
+      "notes": "生产 SW 未读取 mdClipsFolder；实现只存在于未被 importScripts 的 download-manager.js。"
+    },
+    {
+      "id": "REQ-DL-003",
+      "domain": "DL",
+      "priority": "P2",
+      "status": "gap",
+      "statement": "saveAs 开启时每次弹出系统保存对话框。",
+      "acceptance": "勾选后下载请求携带 saveAs=true。",
+      "source": "user-guide.md:96",
+      "notes": "生产 SW 两处均硬编码 saveAs: false。"
+    },
+    {
+      "id": "REQ-DL-004",
+      "domain": "DL",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "同名文件不得覆盖，自动加序号。",
+      "acceptance": "连续下载两次同页，得到两个不同文件名。",
+      "source": "production-service-worker.js conflictAction"
+    },
+    {
+      "id": "REQ-DL-005",
+      "domain": "DL",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "标题含 Chrome 拒绝的字符时，下载仍必须成功。",
+      "acceptance": "标题含零宽字符与竖线，下载成功且文件可读。",
+      "source": "2026-10-21 Invalid filename 缺陷"
+    },
+    {
+      "id": "REQ-DL-006",
+      "domain": "DL",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "页面无标题时回退为 Untitled，不产生非法文件名。",
+      "acceptance": "无标题页面下载出 Untitled.md。",
+      "source": "production-service-worker.js formatTitle"
+    },
+    {
+      "id": "REQ-DL-007",
+      "domain": "DL",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "超长标题必须截断，文件名不超过系统上限。",
+      "acceptance": "200 字标题下载成功，文件名长度受限。",
+      "source": "production-service-worker.js:1477"
+    },
+    {
+      "id": "REQ-DL-008",
+      "domain": "DL",
+      "priority": "P2",
+      "status": "partial",
+      "statement": "开启图片下载后，图片落盘且 Markdown 链接指向本地路径。",
+      "acceptance": "下载目录出现图片文件，正文图片地址指向本地。",
+      "source": "user-guide.md:100",
+      "notes": "仅 downloadsApi 模式且 imageStyle!=base64 时下载；contentLink 下静默跳过。"
+    },
+    {
+      "id": "REQ-DL-009",
+      "domain": "DL",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "落盘文件内容必须与 popup 预览一致。",
+      "acceptance": "归一化空白后两者相等。",
+      "source": "所见即所得"
+    },
+    {
+      "id": "REQ-OPT-001",
+      "domain": "OPT",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "选项改动必须持久化，重新打开选项页仍保留。",
+      "acceptance": "改值后重载页面，值仍为新值。",
+      "source": "options.js:42"
+    },
+    {
+      "id": "REQ-OPT-002",
+      "domain": "OPT",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "headingStyle=setext 时 h1/h2 变为下划线式。",
+      "acceptance": "输出出现 `====` 或 `----` 下划线行。",
+      "source": "options.html:189"
+    },
+    {
+      "id": "REQ-OPT-003",
+      "domain": "OPT",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "bulletListMarker 改变时无序列表符号随之改变。",
+      "acceptance": "设为 * 后输出列表以 `* ` 开头。",
+      "source": "options.html:212"
+    },
+    {
+      "id": "REQ-OPT-004",
+      "domain": "OPT",
+      "priority": "P2",
+      "status": "gap",
+      "statement": "codeBlockStyle=indented 时代码块转为 4 空格缩进。",
+      "acceptance": "输出无围栏，代码行以 4 空格开头。",
+      "source": "options.html:222",
+      "notes": "自定义 fencedCode 规则无条件输出围栏，覆盖了 indented 配置。"
+    },
+    {
+      "id": "REQ-OPT-005",
+      "domain": "OPT",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "imageStyle=noImage 时图片整体消失。",
+      "acceptance": "输出不含 `![`。",
+      "source": "offscreen.js:245"
+    },
+    {
+      "id": "REQ-OPT-006",
+      "domain": "OPT",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "includeTemplate 开启时前后模板拼接到文件首尾。",
+      "acceptance": "文件开头出现 frontmatter，结尾出现 backmatter。",
+      "source": "user-guide.md:13",
+      "notes": "生产链路完全不读 frontmatter/backmatter/includeTemplate。"
+    },
+    {
+      "id": "REQ-OPT-007",
+      "domain": "OPT",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "turndownEscape=false 时关闭 Markdown 转义。",
+      "acceptance": "输出不出现 `1\\.` 这类反斜杠转义。",
+      "source": "offscreen.js:234"
+    },
+    {
+      "id": "REQ-ENTRY-001",
+      "domain": "ENTRY",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "点击扩展图标必须打开真实的 action popup。",
+      "acceptance": "以真实 popup 方式打开（非后台标签页），且页面尺寸为 popup 尺寸。",
+      "source": "manifest.json action.default_popup"
+    },
+    {
+      "id": "REQ-ENTRY-002",
+      "domain": "ENTRY",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "右键菜单「下载为 Markdown」直接落盘，无需打开 popup。",
+      "acceptance": "触发菜单动作后下载目录出现 .md。",
+      "source": "user-guide.md:18",
+      "notes": "生产 SW 无 contextMenus.onClicked 监听，菜单点击无任何效果。"
+    },
+    {
+      "id": "REQ-ENTRY-003",
+      "domain": "ENTRY",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "快捷键 Alt+Shift+D 直接下载当前页为 Markdown。",
+      "acceptance": "发送命令后下载目录出现 .md。",
+      "source": "manifest.json commands",
+      "notes": "生产 SW 无 commands.onCommand 监听，快捷键无任何效果。"
+    },
+    {
+      "id": "REQ-ENTRY-004",
+      "domain": "ENTRY",
+      "priority": "P2",
+      "status": "gap",
+      "statement": "快捷键 Alt+Shift+C 把当前页复制为 Markdown 到剪贴板。",
+      "acceptance": "发送命令后剪贴板内容为 Markdown。",
+      "source": "manifest.json commands",
+      "notes": "同上，无命令监听。"
+    },
+    {
+      "id": "REQ-META-001",
+      "domain": "META",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "标题模板支持变量替换（{pageTitle}/{date:FORMAT} 等）。",
+      "acceptance": "设置模板后文件名按模板生成，不残留 {…} 字面量。",
+      "source": "user-guide.md:53",
+      "notes": "formatTitle 只做去后缀与截断，从不读 options.title。"
+    },
+    {
+      "id": "REQ-META-002",
+      "domain": "META",
+      "priority": "P1",
+      "status": "gap",
+      "statement": "frontmatter 模板渲染后拼接到文件开头。",
+      "acceptance": "文件开头出现渲染后的 frontmatter。",
+      "source": "default-options.js frontmatter",
+      "notes": "零实现。"
+    },
+    {
+      "id": "REQ-META-003",
+      "domain": "META",
+      "priority": "P2",
+      "status": "gap",
+      "statement": "backmatter 模板渲染后追加到文件末尾。",
+      "acceptance": "文件末尾出现渲染后的 backmatter。",
+      "source": "default-options.js backmatter",
+      "notes": "零实现。"
+    },
+    {
+      "id": "REQ-NFR-001",
+      "domain": "NFR",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "受限页面（chrome:// 等）必须给出可读错误，不得白屏或崩溃。",
+      "acceptance": "在 chrome://version 打开 popup，状态为 error 且有可读文案。",
+      "source": "optimized-popup.js 错误处理"
+    },
+    {
+      "id": "REQ-NFR-002",
+      "domain": "NFR",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "严格 CSP 站点仍能抓取（注入走 scripting API，不受页面 CSP 限制）。",
+      "acceptance": "CSP 为 default-src 'self' 的页面仍产出非空正文。",
+      "source": "optimized-popup.js executeScript"
+    },
+    {
+      "id": "REQ-NFR-003",
+      "domain": "NFR",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "页面 <script> 中的内容绝不进入 Markdown。",
+      "acceptance": "夹具内联 JSON 的标记不出现在输出中。",
+      "source": "offscreen.js:228"
+    },
+    {
+      "id": "REQ-NFR-004",
+      "domain": "NFR",
+      "priority": "P2",
+      "status": "implemented",
+      "statement": "大文档转换必须在时间预算内完成，不卡死。",
+      "acceptance": "400 块文档端到端 < 30 秒。",
+      "source": "capture.js TIME_BUDGET_MS"
+    },
+    {
+      "id": "REQ-NFR-005",
+      "domain": "NFR",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "正常抓取流程不得产生未捕获异常。",
+      "acceptance": "popup 无 pageerror，控制台无未处理错误。",
+      "source": "全局"
+    },
+    {
+      "id": "REQ-NFR-006",
+      "domain": "NFR",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "扩展权限必须是最小集合，新增权限需显式评审。",
+      "acceptance": "manifest 权限集合与基线完全一致。",
+      "source": "manifest.json permissions"
+    },
+    {
+      "id": "REQ-NFR-007",
+      "domain": "NFR",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "文件名不得造成路径穿越，文件必须落在下载目录内。",
+      "acceptance": "标题含 ../ 时文件仍落在下载目录。",
+      "source": "production-service-worker.js:1446"
+    }
+  ]
+}

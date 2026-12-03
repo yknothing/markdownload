@@ -44,6 +44,8 @@ class TestRunner {
   constructor() {
     this.args = process.argv.slice(2);
     this.options = this.parseArgs();
+    this.logDir = path.join(process.cwd(), 'logs');
+    if (!fs.existsSync(this.logDir)) fs.mkdirSync(this.logDir, { recursive: true });
   }
 
   parseArgs() {
@@ -57,7 +59,10 @@ class TestRunner {
       updateSnapshots: false,
       maxWorkers: undefined,
       testNamePattern: undefined,
-      setupOnly: false
+      setupOnly: false,
+      retry: 0,
+      interval: undefined,
+      jsonOutput: true
     };
 
     for (let i = 0; i < this.args.length; i++) {
@@ -110,6 +115,15 @@ class TestRunner {
         case '--setup-only':
           options.setupOnly = true;
           break;
+        case '--retry':
+          options.retry = parseInt(this.args[++i], 10) || 0;
+          break;
+        case '--interval':
+          options.interval = parseInt(this.args[++i], 10);
+          break;
+        case '--no-json':
+          options.jsonOutput = false;
+          break;
         case '--help':
         case '-h':
           this.showHelp();
@@ -146,6 +160,9 @@ ${BOLD}Options:${RESET}
   -t, --testNamePattern Run tests matching pattern
   --maxWorkers <n>     Set maximum worker processes
   --setup-only         Only run test setup, don't execute tests
+  --retry <n>          Retry the full run up to n times on failure
+  --interval <ms>      Schedule periodic runs every <ms> milliseconds
+  --no-json            Disable JSON output file from Jest
   -h, --help           Show this help
 
 ${BOLD}Examples:${RESET}
@@ -298,6 +315,14 @@ ${BOLD}Environment Variables:${RESET}
         ...this.buildJestArgs()
       ];
 
+      // JSON output for detailed failure analysis
+      const ts = new Date().toISOString().replace(/[:.]/g, '-');
+      const jsonOut = path.join(this.logDir, `jest-results-${ts}.json`);
+      if (this.options.jsonOutput) {
+        jestArgs.push('--json');
+        jestArgs.push('--outputFile', jsonOut);
+      }
+
       console.log(`${BOLD}Jest Command:${RESET} npx jest ${jestArgs.join(' ')}\n`);
 
       // Run Jest
@@ -338,6 +363,36 @@ ${BOLD}Environment Variables:${RESET}
     }
   }
 
+  /**
+   * Run tests with retry and optional interval scheduling
+   */
+  async runWithRetryAndSchedule() {
+    const attemptRun = async () => {
+      let attempts = 0;
+      while (true) {
+        try {
+          await this.runTests();
+          break;
+        } catch (error) {
+          attempts++;
+          if (attempts > this.options.retry) {
+            console.error(`${RED}${BOLD}All retries exhausted${RESET}`);
+            break;
+          }
+          const backoff = Math.min(60000, 500 * Math.pow(2, attempts - 1));
+          console.log(`${YELLOW}Retrying in ${backoff}ms (attempt ${attempts}/${this.options.retry})...${RESET}`);
+          await new Promise(r => setTimeout(r, backoff));
+        }
+      }
+    };
+
+    await attemptRun();
+    if (this.options.interval && this.options.interval > 0) {
+      console.log(`${BOLD}Scheduling periodic runs every ${this.options.interval}ms${RESET}`);
+      setInterval(() => { attemptRun().catch(() => {}); }, this.options.interval);
+    }
+  }
+
   async run() {
     try {
       console.log(`${BOLD}MarkDownload Test Runner${RESET}\n`);
@@ -351,7 +406,7 @@ ${BOLD}Environment Variables:${RESET}
 
       await this.checkPrerequisites();
       await this.setupTestEnvironment();
-      await this.runTests();
+      await this.runWithRetryAndSchedule();
 
     } catch (error) {
       console.error(`${RED}${BOLD}Test run failed: ${error.message}${RESET}`);

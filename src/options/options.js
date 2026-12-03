@@ -104,8 +104,11 @@ const setCurrentChoice = result => {
 
     const downloadImages = options.downloadImages && options.downloadMode == 'downloadsApi';
 
-    if (!downloadImages && (options.imageStyle == 'markdown' || options.imageStyle.startsWith('obsidian'))) {
-        options.imageStyle = 'originalSource';
+    // 没开下载图片时，表单上把 markdown 样式显示成原地址。
+    // 只改显示，不改即将保存的 options。否则用户改一个无关项，就会把超长位图的样式写进存储。
+    let shownImageStyle = options.imageStyle;
+    if (!downloadImages && (shownImageStyle == 'markdown' || String(shownImageStyle || '').startsWith('obsidian'))) {
+        shownImageStyle = 'originalSource';
     }
 
     document.querySelector("[name='frontmatter']").value = options.frontmatter;
@@ -134,7 +137,7 @@ const setCurrentChoice = result => {
     setCheckedValue(document.querySelectorAll("[name='strongDelimiter']"), options.strongDelimiter);
     setCheckedValue(document.querySelectorAll("[name='linkStyle']"), options.linkStyle);
     setCheckedValue(document.querySelectorAll("[name='linkReferenceStyle']"), options.linkReferenceStyle);
-    setCheckedValue(document.querySelectorAll("[name='imageStyle']"), options.imageStyle);
+    setCheckedValue(document.querySelectorAll("[name='imageStyle']"), shownImageStyle);
     setCheckedValue(document.querySelectorAll("[name='imageRefStyle']"), options.imageRefStyle);
     setCheckedValue(document.querySelectorAll("[name='downloadMode']"), options.downloadMode);
     // setCheckedValue(document.querySelectorAll("[name='obsidianPathType']"), options.obsidianPathType);

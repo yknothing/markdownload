@@ -106,6 +106,11 @@ async function extractContentForPopup() {
         console.log('✅ Readability is ready for use');
 
         // Step 2: Get basic page data
+        if (isKickstarterCampaignPage()) {
+            console.log('⏱️ Detected Kickstarter campaign page, waiting for story content...');
+            await waitForKickstarterStoryContent();
+        }
+
         console.log('📋 Step 2: Collecting page data...');
         const domData = getSelectionAndDom();
         console.log('📊 Page data collected:', {
@@ -118,55 +123,99 @@ async function extractContentForPopup() {
         // Step 3: Extract content using Readability in page context
         console.log('📋 Step 3: Extracting content with Readability...');
 
-        // Clone the document to avoid modifying the live page
-        console.log('🔄 Cloning document to prevent live DOM modification...');
-        const documentClone = document.cloneNode(true);
+        let article = null;
 
-        // Remove all script, style, and noscript tags from the clone
-        // This prevents JavaScript code from being extracted as content
-        console.log('🧹 Removing script/style/noscript tags from document clone...');
-        const scriptsToRemove = documentClone.querySelectorAll('script, style, noscript');
-        console.log(`🗑️ Removing ${scriptsToRemove.length} script/style/noscript elements...`);
-        scriptsToRemove.forEach(element => {
-            element.parentNode?.removeChild(element);
-        });
+        // Special handling for Kickstarter: extract story content directly from DOM
+        if (isKickstarterCampaignPage()) {
+            console.log('🎯 Kickstarter page detected, extracting story content directly...');
+            
+            // Additional wait to ensure all content is loaded
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            
+            // Try direct extraction multiple times with increasing waits
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (attempt > 0) {
+                    console.log(`🔄 Retry attempt ${attempt + 1}...`);
+                    await new Promise(resolve => setTimeout(resolve, 1000));
+                }
+                
+                article = extractKickstarterStoryDirectly();
+                
+                if (article && article.content && article.content.trim().length > 1000) {
+                    console.log(`✅ Kickstarter direct extraction succeeded on attempt ${attempt + 1}`);
+                    break;
+                } else if (article) {
+                    console.warn(`⚠️ Direct extraction returned short content (${article.content?.trim().length || 0} chars), retrying...`);
+                }
+            }
+            
+            // If direct extraction failed, try fallback fetch
+            if (!article || !article.content || article.content.trim().length < 1000) {
+                console.warn('⚠️ Direct extraction insufficient, attempting Kickstarter fallback fetch');
+                const fallbackArticle = await fetchKickstarterStoryContent(document.title);
+                if (fallbackArticle && fallbackArticle.content && fallbackArticle.content.trim().length > 1000) {
+                    article = fallbackArticle;
+                    console.log('✅ Kickstarter fallback succeeded');
+                } else if (fallbackArticle) {
+                    console.warn(`⚠️ Fallback returned short content (${fallbackArticle.content?.trim().length || 0} chars)`);
+                }
+            }
+        }
 
-        console.log('✅ Document clone cleaned, creating Readability instance...');
-        const readability = new window.Readability(documentClone, {
-            debug: false,
-            maxElemsToParse: 0,  // No limit
-            nbTopCandidates: 5,  // Consider top 5 content candidates
-            charThreshold: 100,  // Lower threshold for better content detection
-            classesToPreserve: [
-                'markdown-body',     // GitHub-style markdown
-                'markdown-content',  // Common markdown class
-                'post-content',      // Blog post content
-                'entry-content',     // WordPress/blog standard
-                'article-content',   // Article containers
-                'content',           // Generic content class
-                'post',              // Post containers
-                'article-body'       // Article body
-            ]
-        });
+        // Fallback to Readability for non-Kickstarter pages or if Kickstarter extraction failed
+        if (!article || !article.content || article.content.trim().length === 0) {
+            console.log('🔄 Using Readability for content extraction...');
+            
+            // Clone the document to avoid modifying the live page
+            console.log('🔄 Cloning document to prevent live DOM modification...');
+            const documentClone = document.cloneNode(true);
 
-        console.log('🎯 Readability instance created, calling parse()...');
-        const article = readability.parse();
+            // Remove all script, style, and noscript tags from the clone
+            // This prevents JavaScript code from being extracted as content
+            console.log('🧹 Removing script/style/noscript tags from document clone...');
+            const scriptsToRemove = documentClone.querySelectorAll('script, style, noscript');
+            console.log(`🗑️ Removing ${scriptsToRemove.length} script/style/noscript elements...`);
+            scriptsToRemove.forEach(element => {
+                element.parentNode?.removeChild(element);
+            });
 
-        console.log('📄 Readability result:', {
-            success: !!article,
-            hasTitle: !!(article?.title),
-            hasContent: !!(article?.content),
-            contentLength: article?.content?.length || 0,
-            byline: article?.byline,
-            excerptLength: article?.excerpt?.length || 0
-        });
+            console.log('✅ Document clone cleaned, creating Readability instance...');
+            const readability = new window.Readability(documentClone, {
+                debug: false,
+                maxElemsToParse: 0,  // No limit
+                nbTopCandidates: 5,  // Consider top 5 content candidates
+                charThreshold: 100,  // Lower threshold for better content detection
+                classesToPreserve: [
+                    'markdown-body',     // GitHub-style markdown
+                    'markdown-content',  // Common markdown class
+                    'post-content',      // Blog post content
+                    'entry-content',     // WordPress/blog standard
+                    'article-content',   // Article containers
+                    'content',           // Generic content class
+                    'post',              // Post containers
+                    'article-body'       // Article body
+                ]
+            });
 
-        if (article && article.content && article.content.trim().length > 0) {
-            console.log('✅ Content extraction successful');
-            console.log('📝 Content preview:', article.content.substring(0, 200) + '...');
-        } else {
-            console.warn('⚠️ Readability returned empty or invalid result');
-            console.log('🔍 Article details:', article);
+            console.log('🎯 Readability instance created, calling parse()...');
+            article = readability.parse();
+
+            console.log('📄 Readability result:', {
+                success: !!article,
+                hasTitle: !!(article?.title),
+                hasContent: !!(article?.content),
+                contentLength: article?.content?.length || 0,
+                byline: article?.byline,
+                excerptLength: article?.excerpt?.length || 0
+            });
+
+            if (article && article.content && article.content.trim().length > 0) {
+                console.log('✅ Content extraction successful');
+                console.log('📝 Content preview:', article.content.substring(0, 200) + '...');
+            } else {
+                console.warn('⚠️ Readability returned empty or invalid result');
+                console.log('🔍 Article details:', article);
+            }
         }
 
         // Return result to popup
@@ -181,11 +230,27 @@ async function extractContentForPopup() {
             } : null
         };
 
+        // Detailed logging for debugging
         console.log('📤 Returning result to popup:', {
             hasDom: !!result.dom,
             hasReadability: !!result.readability,
-            readabilityContentLength: result.readability?.content?.length || 0
+            readabilityContentLength: result.readability?.content?.length || 0,
+            readabilityTextLength: result.readability?.textContent?.length || 0,
+            readabilityTitle: result.readability?.title || 'N/A',
+            domLength: result.dom?.length || 0
         });
+        
+        // Log content preview for debugging
+        if (result.readability?.content) {
+            const preview = result.readability.content.substring(0, 500);
+            console.log('📝 Content preview (first 500 chars):', preview);
+            console.log('📊 Content statistics:', {
+                totalLength: result.readability.content.length,
+                textLength: (result.readability.content.replace(/<[^>]+>/g, '').trim().length),
+                imageCount: (result.readability.content.match(/<img/gi) || []).length,
+                paragraphCount: (result.readability.content.match(/<p/gi) || []).length
+            });
+        }
 
         return result;
 
@@ -222,7 +287,9 @@ window.debugContentScript = {
     extractContentForPopup,
     getHTMLOfDocument,
     getHTMLOfSelection,
-    getSelectionAndDom
+    getSelectionAndDom,
+    extractKickstarterStoryDirectly,
+    isKickstarterCampaignPage
 };
 
 function getHTMLOfDocument() {
@@ -275,6 +342,19 @@ const CONTENT_CLEANING_CONFIG = {
     SIGNIFICANT_CONTENT_THRESHOLD: 50,
     // Maximum preview length for logging hidden content
     CONTENT_PREVIEW_LENGTH: 100
+};
+
+const KICKSTARTER_WAIT_CONFIG = {
+    SELECTORS: [
+        '[data-test-id="story"]',
+        '#project-description',
+        '[data-test-id="content"]',
+        '.NS_projects__descriptionSection'
+    ],
+    MIN_TEXT_LENGTH: 400,
+    MIN_ELEMENT_COUNT: 5,
+    TIMEOUT_MS: 8000,
+    POLL_INTERVAL_MS: 150
 };
 
 /**
@@ -444,6 +524,372 @@ function getSelectionAndDom() {
     return {
         selection: getHTMLOfSelection(),
         dom: getHTMLOfDocument()
+    }
+}
+
+function isKickstarterCampaignPage() {
+    const host = window.location.hostname || '';
+    const path = window.location.pathname || '';
+    if (!host || !path) {
+        return false;
+    }
+
+    const normalizedHost = host.toLowerCase();
+    return (normalizedHost.endsWith('kickstarter.com') || normalizedHost.endsWith('kickstarter.test')) &&
+        /^\/projects\//.test(path) && path.includes('/description');
+}
+
+function extractKickstarterStoryDirectly() {
+    console.log('🎯 Attempting direct Kickstarter story extraction...');
+    
+    try {
+        // Diagnostic: Log all potential story elements
+        console.log('🔍 DIAGNOSTIC: Scanning page for story elements...');
+        const diagnosticResults = [];
+        
+        // Expanded selectors - prioritize main story content areas
+        const storySelectors = [
+            '[data-test-id="story"]',
+            '#project-description',
+            '[data-test-id="content"]',
+            '.NS_projects__descriptionSection',
+            '[class*="Story"]',
+            '[class*="story"]',
+            '[id*="story"]',
+            '[id*="Story"]',
+            'section[aria-labelledby*="story"]',
+            'section[aria-labelledby*="Story"]'
+        ];
+        
+        // Try to find the story content element using various selectors
+        let storyElement = null;
+        let bestElement = null;
+        let bestTextLength = 0;
+        
+        // Find all candidate elements and pick the one with most content
+        for (const selector of storySelectors) {
+            const elements = document.querySelectorAll(selector);
+            elements.forEach(el => {
+                const textLength = (el.textContent || '').trim().length;
+                const htmlLength = (el.innerHTML || '').length;
+                // Exclude sidebars, navigation, rewards sections
+                const isSidebar = el.closest('[class*="sidebar"]') || 
+                                 el.closest('[class*="Sidebar"]') ||
+                                 el.closest('[data-test-id*="rewards"]') ||
+                                 el.closest('[data-test-id*="pledge"]') ||
+                                 el.closest('[class*="backing"]');
+                
+                const preview = el.textContent?.substring(0, 100).replace(/\s+/g, ' ') || '';
+                
+                diagnosticResults.push({
+                    selector: selector,
+                    found: true,
+                    tagName: el.tagName,
+                    className: el.className,
+                    id: el.id,
+                    textLength: textLength,
+                    htmlLength: htmlLength,
+                    isSidebar: !!isSidebar,
+                    preview: preview,
+                    element: el
+                });
+                
+                if (!isSidebar && textLength > bestTextLength && textLength > 500) {
+                    bestElement = el;
+                    bestTextLength = textLength;
+                    console.log(`📊 Found candidate with ${textLength} chars using selector: ${selector}`);
+                }
+            });
+        }
+        
+        // Log diagnostic results
+        console.log('📋 DIAGNOSTIC RESULTS - All found elements:', diagnosticResults);
+        console.log('📊 Best element found:', bestElement ? {
+            tagName: bestElement.tagName,
+            className: bestElement.className,
+            id: bestElement.id,
+            textLength: bestTextLength,
+            preview: bestElement.textContent?.substring(0, 200).replace(/\s+/g, ' ')
+        } : 'None');
+        
+        storyElement = bestElement;
+        
+        // If still no good element, try to find main content area
+        if (!storyElement) {
+            // Look for main content sections, excluding common non-content areas
+            const mainContent = document.querySelector('main, [role="main"], article');
+            if (mainContent) {
+                // Find the largest text-containing child that's not a sidebar/rewards section
+                const contentCandidates = Array.from(mainContent.querySelectorAll('section, div[class*="content"], div[class*="Content"]'));
+                contentCandidates.forEach(el => {
+                    const textLength = (el.textContent || '').trim().length;
+                    const isSidebar = el.closest('[class*="sidebar"]') || 
+                                   el.closest('[class*="Sidebar"]') ||
+                                   el.closest('[data-test-id*="rewards"]') ||
+                                   el.querySelector('[class*="reward"]') ||
+                                   el.querySelector('[class*="pledge"]');
+                    
+                    if (!isSidebar && textLength > bestTextLength && textLength > 1000) {
+                        bestElement = el;
+                        bestTextLength = textLength;
+                    }
+                });
+                
+                if (bestElement) {
+                    storyElement = bestElement;
+                } else if (mainContent.textContent.trim().length > 1000) {
+                    // Use main content as fallback if it has substantial content
+                    storyElement = mainContent;
+                }
+            }
+        }
+        
+        if (!storyElement) {
+            console.warn('⚠️ No suitable story element found');
+            return null;
+        }
+        
+        console.log(`✅ Selected story element with ${bestTextLength} characters`);
+        
+        // Extract title from various sources
+        let title = document.title || 'Untitled';
+        
+        // Try to find a better title from page elements (avoid titles in sidebar)
+        const titleCandidates = document.querySelectorAll('h1, [data-test-id="project-name"], .project-title, h1[class*="project"]');
+        for (const titleEl of titleCandidates) {
+            const isInSidebar = titleEl.closest('[class*="sidebar"]') || 
+                              titleEl.closest('[data-test-id*="rewards"]');
+            if (!isInSidebar) {
+                const titleText = titleEl.textContent?.trim();
+                if (titleText && titleText.length > 0 && titleText.length < 200) {
+                    title = titleText;
+                    break;
+                }
+            }
+        }
+        
+        // Get the HTML content of the story element
+        const contentHtml = storyElement.innerHTML || storyElement.outerHTML || '';
+        const textContent = storyElement.textContent || '';
+        
+        // Validate content length - story should be substantial
+        if (textContent.trim().length < 500) {
+            console.warn(`⚠️ Extracted content too short (${textContent.trim().length} chars), may be incorrect`);
+            return null;
+        }
+        
+        // Extract meta information for excerpt
+        const excerpt = textContent.substring(0, 200).trim() + '...';
+        
+        // Extract author/byline if available
+        const bylineElement = document.querySelector('[data-test-id="creator-name"], .creator-name');
+        const byline = bylineElement?.textContent?.trim() || '';
+        
+        console.log('📊 Direct extraction result:', {
+            hasContent: contentHtml.length > 0,
+            contentLength: contentHtml.length,
+            textLength: textContent.length,
+            title: title,
+            hasByline: !!byline,
+            elementTag: storyElement.tagName,
+            elementClass: storyElement.className
+        });
+        
+        if (contentHtml.trim().length === 0) {
+            console.warn('⚠️ Extracted content is empty');
+            return null;
+        }
+        
+        return {
+            title: title,
+            content: contentHtml,
+            textContent: textContent.trim(),
+            excerpt: excerpt,
+            byline: byline,
+            dir: '',
+            siteName: 'Kickstarter',
+            lang: document.documentElement.getAttribute('lang') || 'en',
+            baseURI: window.location.href
+        };
+        
+    } catch (error) {
+        console.error('❌ Direct extraction failed:', error);
+        return null;
+    }
+}
+
+async function waitForKickstarterStoryContent() {
+    const evaluateContent = () => {
+        for (const selector of KICKSTARTER_WAIT_CONFIG.SELECTORS) {
+            const node = document.querySelector(selector);
+            if (!node) {
+                continue;
+            }
+
+            const textLength = (node.textContent || '').trim().length;
+            const elementCount = node.querySelectorAll('p, h1, h2, h3, img, figure, section, article').length;
+
+            if (textLength >= KICKSTARTER_WAIT_CONFIG.MIN_TEXT_LENGTH || elementCount >= KICKSTARTER_WAIT_CONFIG.MIN_ELEMENT_COUNT) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (evaluateContent()) {
+        return;
+    }
+
+    const deadline = Date.now() + KICKSTARTER_WAIT_CONFIG.TIMEOUT_MS;
+
+    await new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+            if (evaluateContent()) {
+                observer.disconnect();
+                resolve();
+            }
+        });
+
+        observer.observe(document.documentElement, {
+            childList: true,
+            subtree: true
+        });
+
+        const intervalId = window.setInterval(() => {
+            if (evaluateContent() || Date.now() >= deadline) {
+                window.clearInterval(intervalId);
+                observer.disconnect();
+                resolve();
+            }
+        }, KICKSTARTER_WAIT_CONFIG.POLL_INTERVAL_MS);
+
+        window.setTimeout(() => {
+            window.clearInterval(intervalId);
+            observer.disconnect();
+            resolve();
+        }, KICKSTARTER_WAIT_CONFIG.TIMEOUT_MS);
+    });
+}
+
+async function fetchKickstarterStoryContent(fallbackTitle = 'Untitled') {
+    try {
+        const baseUrl = `${window.location.origin}${window.location.pathname}`;
+        const candidateUrls = [
+            `${baseUrl}?format=html`,
+            `${baseUrl}?ref=project_timeline&format=html`,
+            `${baseUrl}?format=json`
+        ];
+
+        let responseText = null;
+        for (const url of candidateUrls) {
+            try {
+                console.log('🌐 Fetching Kickstarter story via', url);
+                const response = await fetch(url, {
+                    credentials: 'same-origin',
+                    headers: {
+                        'Accept': 'text/html,application/xhtml+xml,application/json'
+                    }
+                });
+
+                if (response.ok) {
+                    responseText = await response.text();
+                    if (responseText && responseText.trim().length > 0) {
+                        break;
+                    }
+                } else {
+                    console.warn('⚠️ Kickstarter story fetch failed with status', response.status);
+                }
+            } catch (fetchError) {
+                console.warn('⚠️ Kickstarter story fetch attempt failed:', fetchError);
+            }
+        }
+
+        if (!responseText || responseText.trim().length === 0) {
+            console.warn('⚠️ Kickstarter fallback fetch returned empty response');
+            return null;
+        }
+
+        const article = buildArticleFromKickstarterResponse(responseText, fallbackTitle);
+        if (article && article.content && article.content.trim().length > 0) {
+            return article;
+        }
+
+        return null;
+    } catch (error) {
+        console.error('❌ Kickstarter fallback fetch failed:', error);
+        return null;
+    }
+}
+
+function buildArticleFromKickstarterResponse(responseText, fallbackTitle) {
+    if (!responseText || responseText.trim().length === 0) {
+        return null;
+    }
+
+    const trimmed = responseText.trim();
+
+    // Detect JSON payload (likely includes project story HTML)
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            const storyHtml = parsed?.data?.projectStory?.story || parsed?.project_story || parsed?.story || '';
+            if (storyHtml && storyHtml.trim().length > 0) {
+                return buildArticleFromHtmlString(storyHtml, fallbackTitle);
+            }
+        } catch (jsonError) {
+            console.warn('⚠️ Kickstarter JSON parse failed, falling back to HTML parsing:', jsonError);
+        }
+    }
+
+    return buildArticleFromHtmlString(trimmed, fallbackTitle);
+}
+
+function buildArticleFromHtmlString(htmlString, fallbackTitle) {
+    if (!htmlString || htmlString.trim().length === 0) {
+        return null;
+    }
+
+    try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(htmlString, 'text/html');
+
+        if (doc.getElementsByTagName('parsererror').length > 0) {
+            console.warn('⚠️ Kickstarter HTML parsing encountered errors, returning raw content');
+            return {
+                title: fallbackTitle,
+                content: `<article>${htmlString}</article>`,
+                textContent: htmlString.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+                excerpt: '',
+                byline: '',
+                baseURI: window.location.href
+            };
+        }
+
+        const storyRoot = doc.querySelector('[data-test-id="story"]') ||
+            doc.querySelector('#project-description') ||
+            doc.querySelector('[data-test-id="content"]') ||
+            doc.body;
+
+        if (!storyRoot) {
+            console.warn('⚠️ Kickstarter HTML parsed but story root missing');
+            return null;
+        }
+
+        const contentHtml = storyRoot.innerHTML || storyRoot.outerHTML || htmlString;
+        const textContent = storyRoot.textContent || '';
+        const title = doc.title && doc.title.trim().length > 0 ? doc.title.trim() : fallbackTitle;
+
+        return {
+            title,
+            content: contentHtml,
+            textContent: textContent.replace(/\s+/g, ' ').trim(),
+            excerpt: textContent.substring(0, 200).trim(),
+            byline: '',
+            baseURI: window.location.href
+        };
+    } catch (error) {
+        console.error('❌ Failed to build article from Kickstarter HTML:', error);
+        return null;
     }
 }
 

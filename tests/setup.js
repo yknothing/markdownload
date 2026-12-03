@@ -294,3 +294,20 @@ afterEach(() => {
     global.console.warn.mockClear();
   }
 });
+// Freeze system time for deterministic date-based tests
+jest.useFakeTimers();
+jest.setSystemTime(new Date('2024-01-01T00:00:00Z'));
+
+// Add minimal custom matcher used in tests
+expect.extend({
+  /**
+   * Assert a string ends with a given suffix
+   */
+  toEndWith(received, suffix) {
+    const pass = typeof received === 'string' && typeof suffix === 'string' && received.endsWith(suffix);
+    return {
+      pass,
+      message: () => `expected '${received}' to end with '${suffix}'`
+    };
+  }
+});

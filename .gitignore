@@ -62,6 +62,10 @@ Thumbs.db
 # IDE and editor files
 .vscode/
 .idea/
+.cursor/
+.workbuddy-ai/
+.specify/
+.github/prompts/
 *.swp
 *.swo
 *~

@@ -177,6 +177,27 @@
             font-size: 12px;
             color: #718096;
         }
+
+        /* 抓取诊断信息：告诉用户「页面有多少字 / 实际抓到多少字」。
+           虚拟滚动、Readability 误判这类问题在预览里看不出来，必须显式报出来。 */
+        .capture-stats {
+            display: none;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #718096;
+            padding: 6px 10px;
+            border-radius: 6px;
+            background: #f7fafc;
+            border: 1px solid #e2e8f0;
+        }
+
+        .capture-stats.show { display: block; }
+
+        .capture-stats.warn {
+            color: #c05621;
+            background: #fffaf0;
+            border-color: #fbd38d;
+        }
         
         .loading-spinner {
             width: 16px;
@@ -223,24 +244,26 @@
 <body>
     <div class="header">
         <h1>📋 MarkDownload</h1>
-        <div id="status" class="status loading">
+        <!-- data-testid / data-state 是自动化测试的公共契约面，
+             见 docs/ui-contract.md。改这些属性等于改测试契约。 -->
+        <div id="status" class="status loading" data-testid="status" data-state="loading">
             <div class="loading-spinner"></div>
             正在加载页面内容...
         </div>
     </div>
     
     <div class="content">
-        <div id="page-info" style="display: none;">
-            <div id="page-title"></div>
-            <div id="page-url"></div>
+        <div id="page-info" style="display: none;" data-testid="page-info">
+            <div id="page-title" data-testid="page-title"></div>
+            <div id="page-url" data-testid="page-url"></div>
         </div>
         
         <div class="button-group">
-            <button id="refresh-button" class="primary" title="重新转换当前页面">
+            <button id="refresh-button" class="primary" data-testid="refresh" title="重新转换当前页面">
                 <span id="refresh-icon">🔄</span>
                 重新转换
             </button>
-            <button id="download-button" class="secondary" disabled title="下载Markdown文件">
+            <button id="download-button" class="secondary" data-testid="download" disabled title="下载Markdown文件">
                 <span>📥</span>
                 下载文件
             </button>
@@ -248,13 +271,14 @@
         
         <div class="preview-header">
             <div class="preview-title">Markdown 预览</div>
-            <div id="word-count" class="word-count"></div>
+            <div id="word-count" class="word-count" data-testid="word-count"></div>
         </div>
         
-        <div id="markdown-preview"></div>
+        <div id="markdown-preview" data-testid="preview"></div>
+        <div id="capture-stats" class="capture-stats" data-testid="capture-stats"></div>
     </div>
     
-    <div class="version">v2.0 优化版</div>
+    <div class="version" id="extension-version">v4.1.0</div>
     
     <script src="../browser-polyfill.min.js"></script>
     <script src="../shared/default-options.js"></script>

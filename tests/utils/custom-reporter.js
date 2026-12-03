@@ -34,6 +34,13 @@ class MarkDownloadTestReporter {
       
       // Additional reporter-specific functionality can be added here
       this.logSummary(results);
+
+      // Persist raw JSON for post-hoc analysis
+      const fs = require('fs');
+      const path = require('path');
+      const outDir = path.join(process.cwd(), 'coverage');
+      if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, 'jest-raw-results.json'), JSON.stringify(results, null, 2));
       
       return processedResults;
     } catch (error) {

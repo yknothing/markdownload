@@ -28,30 +28,42 @@ console.log('🚀 MarkDownload Production Service Worker: Starting...');
 // Track filenames for our blob/data URLs to fight external overrides
 const pendingFilenameByUrl = new Map();
 const urlByDownloadId = new Map();
+const offscreenBlobUrls = new Set();
 
-// Best-effort: enforce filename via onDeterminingFilename
-try {
-    if (browser?.downloads?.onDeterminingFilename) {
-        browser.downloads.onDeterminingFilename.addListener((details, suggest) => {
-            try {
-                const wanted = pendingFilenameByUrl.get(details.url);
-                if (wanted) {
-                    suggest({ filename: wanted, conflictAction: 'uniquify' });
+    // Best-effort: enforce filename via onDeterminingFilename
+    // 注意：只要注册了这个监听器，Chrome 就会等我们调用 suggest() 来定名；
+    // 一次都不调用的话，Chrome 会退回"从 URL 推导的默认名"——data URL 推导出来就是 download.md，
+    // 于是 download() 里传的 filename 被丢掉（2026-10-21 E2E 实测）。所以这里必须每次都给答复。
+    try {
+        if (browser?.downloads?.onDeterminingFilename) {
+            browser.downloads.onDeterminingFilename.addListener((details, suggest) => {
+                try {
+                    const wanted = pendingFilenameByUrl.get(details.url) || details.filename || '';
+                    if (wanted) {
+                        suggest({ filename: wanted, conflictAction: 'uniquify' });
+                    } else {
+                        suggest();
+                    }
+                } catch (e) {
+                    try { suggest(); } catch (_) { /* ignore */ }
                 }
-            } catch (e) {
-                // ignore
-            }
-        });
-    }
+            });
+        }
     if (browser?.downloads?.onChanged) {
         browser.downloads.onChanged.addListener((delta) => {
             try {
-                if (delta?.id && delta?.state?.current === 'complete') {
+                const state = delta?.state?.current;
+                if (delta?.id && (state === 'complete' || state === 'interrupted')) {
                     const url = urlByDownloadId.get(delta.id);
                     if (url) {
                         pendingFilenameByUrl.delete(url);
                         urlByDownloadId.delete(delta.id);
-                        try { URL.revokeObjectURL(url); } catch (_) {}
+                        if (offscreenBlobUrls.has(url)) {
+                            offscreenBlobUrls.delete(url);
+                            revokeOffscreenBlobUrl(url);
+                        } else {
+                            try { URL.revokeObjectURL(url); } catch (_) {}
+                        }
                     }
                 }
             } catch (_) {}
@@ -156,9 +168,54 @@ class ServiceWorkerState {
         try {
             // Get options
             const options = await getOptions();
-            
-            // Extract article from DOM
-            const article = await this.getArticleFromDom(message.dom, message.baseURI);
+
+            // 首选：离屏文档里用真 DOM 跑 Readability + Turndown（SW 里没有 DOM，跑不动）
+            if (message.dom) {
+                const offscreen = await convertViaOffscreen({
+                    dom: message.dom,
+                    baseURI: message.baseURI,
+                    title: message.title,
+                    options,
+                    clipSelection: message.clipSelection,
+                    selection: message.selection,
+                    pageTextLength: message.pageTextLength,
+                    captureMode: message.captureInfo?.captureMode || ''
+                });
+                if (offscreen) {
+                    const title = this.formatTitle(offscreen.title || message.title, options);
+                    const filename = this.generateFilename(title, options);
+                    console.log('✅ 离屏转换完成:', {
+                        title,
+                        length: offscreen.markdown.length,
+                        stats: offscreen.stats,
+                        captureInfo: message.captureInfo
+                    });
+                    sendResponse({
+                        success: true,
+                        markdown: offscreen.markdown,
+                        title,
+                        imageList: offscreen.imageList || {},
+                        filename,
+                        stats: offscreen.stats || null,
+                        captureInfo: message.captureInfo || null,
+                        timestamp: Date.now(),
+                        via: 'offscreen'
+                    });
+                    return true;
+                }
+            }
+
+            // 兜底：SW 内转换（Firefox / 离屏不可用时）
+            let article = this.createArticleFromReadability(
+                message.readability,
+                message.baseURI,
+                message.title
+            );
+
+            // Fallback to service worker DOM parsing when readability is missing or empty
+            if (!article) {
+                article = await this.getArticleFromDom(message.dom, message.baseURI);
+            }
             
             // Handle selection clipping
             if (message.selection && message.clipSelection) {
@@ -196,6 +253,73 @@ class ServiceWorkerState {
             return false;
         }
     }
+
+    createArticleFromReadability(readabilityResult, baseURI = '', fallbackTitle = 'Untitled') {
+        console.log('🔍 createArticleFromReadability called:', {
+            hasResult: !!readabilityResult,
+            resultType: typeof readabilityResult,
+            hasContent: !!(readabilityResult?.content),
+            contentLength: readabilityResult?.content?.length || 0,
+            title: readabilityResult?.title || 'N/A'
+        });
+        
+        if (!readabilityResult || typeof readabilityResult !== 'object') {
+            console.warn('⚠️ Invalid readability result:', readabilityResult);
+            return null;
+        }
+
+        const rawContent = typeof readabilityResult.content === 'string' ? readabilityResult.content : '';
+        if (!rawContent || rawContent.trim().length === 0) {
+            console.warn('⚠️ Empty or invalid content in readability result');
+            return null;
+        }
+
+        let title = (readabilityResult.title || fallbackTitle || 'Untitled').trim();
+        const textContent = readabilityResult.textContent
+            ? String(readabilityResult.textContent).trim()
+            : this.stripHtml(rawContent);
+
+        console.log('✅ Article created from readability:', {
+            title: title,
+            contentLength: rawContent.length,
+            textLength: textContent.length,
+            preview: rawContent.substring(0, 200)
+        });
+
+        // Prefer main heading from content if it exists and shorter
+        try {
+            const parser = new DOMParser();
+            const doc = parser.parseFromString(rawContent, 'text/html');
+            const h = doc.querySelector('h1, h2');
+            if (h) {
+                const hTitle = (h.textContent || '').trim();
+                if (hTitle && hTitle.length <= title.length && hTitle.length >= 8) {
+                    title = hTitle;
+                }
+            }
+        } catch (_) {}
+
+        // Strip common site separators and cap length
+        const seps = [' - ', ' | ', '｜', '——', '—', '·', '：'];
+        for (const sep of seps) {
+            const idx = title.indexOf(sep);
+            if (idx > 0) { title = title.substring(0, idx).trim(); break; }
+        }
+        const MAX_TITLE_LEN = 80;
+        if (title.length > MAX_TITLE_LEN) title = title.substring(0, MAX_TITLE_LEN).trim();
+
+        return {
+            title,
+            content: rawContent,
+            textContent,
+            excerpt: readabilityResult.excerpt || '',
+            byline: readabilityResult.byline || '',
+            dir: readabilityResult.dir || '',
+            siteName: readabilityResult.siteName || '',
+            lang: readabilityResult.lang || '',
+            baseURI
+        };
+    }
     
     async handleDownloadMessage(message, sender, sendResponse) {
         console.log('💾 Processing download message:', message);
@@ -228,13 +352,23 @@ class ServiceWorkerState {
             
             console.log('📄 使用文件名:', filename);
             
-            // 图片处理（根据选项）
+            // 图片处理（根据选项）。超长 data URL / 内联图表已经收成短文件名，
+            // 即使没有打开「下载图片」，也要把这几张位图落盘，否则链接是空的。
             const imageList = message.imageList || {};
-            if (userOptions.downloadImages && imageList && Object.keys(imageList).length > 0) {
-                if (userOptions.imageStyle === 'base64') {
-                    try { message.markdown = await this.embedImagesAsBase64(message.markdown, imageList); } catch (_) {}
-                } else if (userOptions.downloadMode === 'downloadsApi' || !userOptions.downloadMode) {
-                    try { await this.downloadImages(imageList); } catch (_) {}
+            const imageKeys = Object.keys(imageList);
+            let imageSummary = null;
+            if (imageKeys.length > 0) {
+                const saveAll = !!userOptions.downloadImages;
+                const toSave = {};
+                for (const [src, dest] of Object.entries(imageList)) {
+                    if (saveAll || String(src).startsWith('data:')) toSave[src] = dest;
+                }
+                if (Object.keys(toSave).length > 0) {
+                    if (saveAll && userOptions.imageStyle === 'base64') {
+                        try { message.markdown = await this.embedImagesAsBase64(message.markdown, imageList); } catch (_) {}
+                    } else if (userOptions.downloadMode === 'downloadsApi' || !userOptions.downloadMode) {
+                        imageSummary = await this.downloadImages(toSave);
+                    }
                 }
             }
 
@@ -245,6 +379,7 @@ class ServiceWorkerState {
                 success: true,
                 message: `文件已开始下载: ${filename}`,
                 downloadId: downloadId,
+                imageSummary,
                 timestamp: Date.now()
             });
             return true;
@@ -272,6 +407,30 @@ class ServiceWorkerState {
                     const parser = new DOMParser();
                     const doc = parser.parseFromString(htmlContent, 'text/html');
                     if (doc && doc.documentElement) {
+                        // If URL has hash, try extracting the targeted section only
+                        try {
+                            const u = new URL(baseURI || doc.baseURI || self.location?.href || '');
+                            const hash = u.hash ? decodeURIComponent(u.hash.substring(1)) : '';
+                            if (hash) {
+                                const section = this._extractSectionByHash(doc, hash);
+                                if (section && section.content && section.title) {
+                                    const a = {
+                                        title: section.title,
+                                        content: section.content,
+                                        textContent: (section.text || '').trim(),
+                                        excerpt: '',
+                                        byline: '',
+                                        dir: '',
+                                        siteName: '',
+                                        lang: doc.documentElement.getAttribute('lang') || '',
+                                        baseURI: baseURI || doc.baseURI
+                                    };
+                                    try { if (doc.__md_math && Object.keys(doc.__md_math).length) a.math = doc.__md_math; } catch (_) {}
+                                    console.log(`✅ Section extraction by hash succeeded: ${a.title}`);
+                                    return a;
+                                }
+                            }
+                        } catch (_) {}
                         // Clean noisy nodes that are never part of content
                         doc.querySelectorAll('script, style, noscript').forEach(n => n.remove());
 
@@ -353,6 +512,19 @@ class ServiceWorkerState {
                         });
                         const art = readability.parse();
                         if (art && art.content && art.content.trim().length > 0) {
+                            // Debug: Analyze Readability output
+                            const imgCount = (art.content.match(/<img\b/gi) || []).length;
+                            const aCount = (art.content.match(/<a\b/gi) || []).length;
+                            const hasLetterImgs = art.content.includes('styled as an Onion');
+                            console.log('🔍 [Readability] Output analysis:', {
+                                contentLength: art.content.length,
+                                imgTagCount: imgCount,
+                                aTagCount: aCount,
+                                hasLetterImages: hasLetterImgs,
+                                // Check if images have correct src attributes
+                                sampleImgTags: (art.content.match(/<img[^>]*>/gi) || []).slice(0, 3)
+                            });
+                            
                             const a = {
                                 title: art.title || doc.title || 'Untitled',
                                 content: art.content,
@@ -456,13 +628,64 @@ class ServiceWorkerState {
             };
         }
     }
+
+    /**
+     * Extract section by hash id: find heading with matching id or anchor
+     * and return HTML from that heading until next heading of same or higher level.
+     */
+    _extractSectionByHash(doc, hashId) {
+        if (!doc || !hashId) return null;
+        try {
+            let target = doc.getElementById(hashId);
+            if (!target) {
+                const anchor = doc.querySelector(`a[href="#${CSS.escape(hashId)}"]`);
+                target = anchor ? anchor : null;
+            }
+            if (!target) return null;
+
+            // Find nearest heading above or at target
+            let heading = target;
+            const isHeading = (n) => /^H[1-6]$/.test(n.nodeName);
+            if (!isHeading(heading)) {
+                heading = target.closest && target.closest('h1,h2,h3,h4,h5,h6');
+            }
+            if (!heading) {
+                // Try next sibling heading
+                heading = target.nextElementSibling && isHeading(target.nextElementSibling) ? target.nextElementSibling : null;
+            }
+            if (!heading) return null;
+
+            const level = parseInt(heading.nodeName.substring(1), 10) || 2;
+            const title = (heading.textContent || '').trim();
+
+            // Collect nodes until next heading of same or higher level
+            let html = '';
+            let text = '';
+            let n = heading.nextSibling;
+            const stop = () => n && n.nodeType === 1 && /^H[1-6]$/.test(n.nodeName) && (parseInt(n.nodeName.substring(1),10) <= level);
+            while (n && !stop()) {
+                if (n.nodeType === 1) {
+                    html += n.outerHTML || '';
+                    text += (n.textContent || '');
+                } else if (n.nodeType === 3) {
+                    html += (n.textContent || '');
+                    text += (n.textContent || '');
+                }
+                n = n.nextSibling;
+            }
+            if (!html) return null;
+            return { title, content: html, text };
+        } catch (_) {
+            return null;
+        }
+    }
     
     async convertArticleToMarkdown(article, options) {
         console.log('🔄 Converting article to markdown');
         // Prefer Turndown-based conversion for higher fidelity. Fallback on regex converter.
         try {
             const primary = this.turndownArticleToMarkdown(article, options);
-            if (primary && typeof primary.markdown === 'string' && primary.markdown.trim().length > 200) {
+            if (primary && typeof primary.markdown === 'string' && primary.markdown.trim().length > 0) {
                 return primary;
             }
         } catch (e) {
@@ -472,6 +695,7 @@ class ServiceWorkerState {
     }
 
     turndownArticleToMarkdown(article, options = {}) {
+        console.log('🔧 [VERSION] turndownArticleToMarkdown v2.1 - with image fix');
         if (!article || !article.content) return { markdown: '', imageList: {} };
         const imageList = {};
 
@@ -496,7 +720,7 @@ class ServiceWorkerState {
             const code = node.innerText || node.textContent || '';
             const fenceChar = (tdopts.fence || '```').charAt(0);
             let fenceSize = 3;
-            const fenceInCodeRegex = new RegExp('^' + fenceChar + '{3,}', 'gm');
+            const fenceInCodeRegex = new RegExp(fenceChar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '{3,}', 'g');
             let match;
             while ((match = fenceInCodeRegex.exec(code))) {
                 if (match[0].length >= fenceSize) fenceSize = match[0].length + 1;
@@ -505,14 +729,37 @@ class ServiceWorkerState {
             return '\n\n' + fence + (language || '') + '\n' + code.replace(/\n$/, '') + '\n' + fence + '\n\n';
         };
 
-        // Images
+        // Helper to resolve best image source (including lazy-loaded)
+        const lazyAttrs = ['src','data-src','data-original','data-zoom-src','data-lazy-src','data-img-src','data-url'];
+        const bestImgSrc = (node) => {
+            if (!node) return '';
+            for (const attr of lazyAttrs) {
+                const val = node.getAttribute && node.getAttribute(attr);
+                if (val && String(val).trim().length > 0) return this.resolveUrl(val, article.baseURI);
+            }
+            return '';
+        };
+
+        // Images - use both nodeName check and tagName for robustness
         service.addRule('images', {
-            filter: (node) => node.nodeName === 'IMG' && node.getAttribute('src'),
+            filter: (node) => {
+                const isImg = node.nodeName === 'IMG' || node.tagName === 'IMG' || 
+                              (node.nodeName && node.nodeName.toUpperCase() === 'IMG');
+                if (isImg) {
+                    console.log('🖼️ [Turndown] Image rule matched:', {
+                        nodeName: node.nodeName,
+                        tagName: node.tagName,
+                        src: node.getAttribute && node.getAttribute('src'),
+                        alt: node.getAttribute && node.getAttribute('alt')
+                    });
+                }
+                return isImg;
+            },
             replacement: (content, node, tdopts) => {
                 const imgStyle = options.imageStyle || 'markdown';
                 if (imgStyle === 'noImage') return '';
 
-                let src = node.getAttribute('src') || '';
+                let src = bestImgSrc(node) || node.getAttribute('src') || '';
                 const alt = node.getAttribute('alt') || '';
                 const title = node.getAttribute('title') || '';
                 src = this.resolveUrl(src, article.baseURI);
@@ -520,13 +767,7 @@ class ServiceWorkerState {
                 let displayedSrc = src;
                 if (options.downloadImages) {
                     const fn = this.generateImageFilename(src, options, article.title || '');
-                    let unique = fn, i = 1;
-                    while (Object.values(imageList).includes(unique)) {
-                        const parts = fn.split('.');
-                        if (i === 1) parts.splice(parts.length - 1, 0, i++);
-                        else parts.splice(parts.length - 2, 1, i++);
-                        unique = parts.join('.');
-                    }
+                    const unique = this.uniqueImageFilename(fn, imageList);
                     imageList[src] = unique;
                     if (imgStyle !== 'originalSource' && imgStyle !== 'base64') {
                         if (imgStyle.startsWith('obsidian')) {
@@ -537,22 +778,77 @@ class ServiceWorkerState {
                     }
                 }
 
-                if ((imgStyle || '').startsWith('obsidian')) {
-                    return `![[${displayedSrc}]]`;
-                } else {
-                    const titlePart = title ? ` "${title}"` : '';
-                    return displayedSrc ? `![${alt}](${displayedSrc}${titlePart})` : '';
+                const result = (imgStyle || '').startsWith('obsidian') 
+                    ? `![[${displayedSrc}]]`
+                    : (displayedSrc ? `![${alt}](${displayedSrc}${title ? ` "${title}"` : ''})` : '');
+                
+                console.log('🖼️ [Turndown] Image replacement result:', { alt, src: displayedSrc, result });
+                return result;
+            }
+        });
+
+        // <picture>/<source>
+        service.addRule('picture', {
+            filter: (node) => node.nodeName === 'PICTURE' || node.nodeName === 'SOURCE',
+            replacement: (content, node) => {
+                // Try child <img> first
+                const img = node.querySelector && node.querySelector('img');
+                let src = img ? bestImgSrc(img) : '';
+                if (!src) {
+                    const s = node.nodeName === 'SOURCE' ? node : (node.querySelector && node.querySelector('source'));
+                    const srcset = s && (s.getAttribute('srcset') || s.getAttribute('src'));
+                    if (srcset) {
+                        const parts = String(srcset).split(',').map(p => p.trim());
+                        let cand = parts[0] || '';
+                        for (const p of parts) { if (/\s*\d+x$/.test(p)) { cand = p; break; } }
+                        cand = cand.replace(/\s+\d+x$/, '').trim();
+                        src = cand;
+                    }
                 }
+                if (!src) return '';
+                src = this.resolveUrl(src, article.baseURI);
+                return `![](${src})`;
+            }
+        });
+
+        // <video> → link to source/poster
+        service.addRule('video', {
+            filter: (node) => node.nodeName === 'VIDEO',
+            replacement: (content, node) => {
+                const source = node.querySelector && node.querySelector('source');
+                let src = source && (source.getAttribute('src') || source.getAttribute('srcset'));
+                const poster = node.getAttribute && node.getAttribute('poster');
+                let link = src ? this.resolveUrl(src, article.baseURI) : (poster ? this.resolveUrl(poster, article.baseURI) : '');
+                const title = (node.getAttribute && node.getAttribute('title')) || 'video';
+                return link ? `[${title}](${link})` : '';
             }
         });
 
         // Links
         service.addRule('links', {
-            filter: (node) => node.nodeName === 'A' && node.getAttribute('href'),
+            filter: (node) => {
+                const isLink = node.nodeName === 'A' && node.getAttribute('href');
+                if (isLink) {
+                    const href = node.getAttribute('href');
+                    // Check if this link wraps an image or has image-like content
+                    const hasImgChild = node.querySelector && node.querySelector('img');
+                    const hrefIsImage = /\.(png|jpg|jpeg|gif|webp|svg)(\?|$)/i.test(href);
+                    console.log('🔗 [Turndown] Link rule matched:', {
+                        nodeName: node.nodeName,
+                        href: href?.substring(0, 100),
+                        hasImgChild: !!hasImgChild,
+                        hrefIsImage,
+                        innerText: (node.textContent || '').substring(0, 50)
+                    });
+                }
+                return isLink;
+            },
             replacement: (content, node) => {
                 const href = this.resolveUrl(node.getAttribute('href'), article.baseURI);
                 if ((options.linkStyle || '') === 'stripLinks') return content;
-                return `[${content}](${href})`;
+                const result = `[${content}](${href})`;
+                console.log('🔗 [Turndown] Link replacement:', { content: content?.substring(0, 50), href: href?.substring(0, 100), result: result?.substring(0, 100) });
+                return result;
             }
         });
 
@@ -582,10 +878,68 @@ class ServiceWorkerState {
             });
         }
 
+        // Debug: Log article content before Turndown conversion
+        const imgTagCount = (article.content || '').match(/<img\b/gi)?.length || 0;
+        const aTagCount = (article.content || '').match(/<a\b/gi)?.length || 0;
+        console.log('📄 [Turndown] Input article.content stats:', {
+            length: (article.content || '').length,
+            imgTagCount,
+            aTagCount,
+            hasLetterImages: (article.content || '').includes('styled as an Onion'),
+            sampleContent: (article.content || '').substring(0, 500)
+        });
+
         let markdown = service.turndown(article.content || '');
+        
+        // Debug: Log immediate Turndown output
+        console.log('📝 [Turndown] Raw output (first 1000 chars):', markdown.substring(0, 1000));
+        console.log('📝 [Turndown] Contains ![: ', markdown.includes('!['));
+        console.log('📝 [Turndown] Image syntax count:', (markdown.match(/!\[/g) || []).length);
+        console.log('📝 [Turndown] Link syntax count:', (markdown.match(/(?<!!)\[/g) || []).length);
+
         markdown = markdown
             .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028\u2029\ufeff\ufff9-\ufffc]/g, '')
             .replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+
+        // Fix: Convert links that should be images (URLs ending with image extensions)
+        // This handles cases where images were incorrectly converted to links
+        // Also handles list items containing image links: "- [alt](url.png)" -> "![alt](url.png)"
+        const imageExtensions = /\.(png|jpg|jpeg|gif|webp|svg|bmp|ico|tiff?|avif)(\?[^)]*)?$/i;
+        
+        // First pass: Fix list items that contain only an image link
+        // Pattern: "- [alt](image.png)" or "* [alt](image.png)"
+        markdown = markdown.replace(
+            /^(\s*)[-*]\s+\[([^\]]*)\]\(([^)]+)\)\s*$/gm,
+            (match, indent, alt, url) => {
+                if (imageExtensions.test(url)) {
+                    console.log('🔧 [PostFix] Converting list image link to image:', { alt, url: url.substring(0, 50) });
+                    return `${indent}![${alt}](${url})`;
+                }
+                return match;
+            }
+        );
+        
+        // Second pass: Fix inline links that should be images (not preceded by !)
+        // Use a safer pattern that doesn't rely on lookbehind
+        markdown = markdown.replace(
+            /(\s|^)\[([^\]]*)\]\(([^)]+)\)/gm,
+            (match, prefix, alt, url) => {
+                // Check if this is already preceded by ! (making it an image)
+                // or if it's not an image URL
+                if (!imageExtensions.test(url)) {
+                    return match;
+                }
+                // Check the character before our match in the full string
+                const fullMatch = match;
+                if (prefix === '!' || match.startsWith('!')) {
+                    return match; // Already an image
+                }
+                console.log('🔧 [PostFix] Converting inline link to image:', { alt, url: url.substring(0, 50) });
+                return `${prefix}![${alt}](${url})`;
+            }
+        );
+        
+        console.log('📝 [PostFix] Final markdown image count:', (markdown.match(/!\[/g) || []).length);
 
         return { markdown, imageList };
     }
@@ -672,15 +1026,7 @@ class ServiceWorkerState {
                     let displayedSrc = src;
                     if (wantDownload) {
                         const fileName = this.generateImageFilename(src, options, article.title || '');
-                        // ensure uniqueness
-                        let uniqueName = fileName;
-                        let i = 1;
-                        while (Object.values(imageList).includes(uniqueName)) {
-                            const parts = fileName.split('.');
-                            if (i === 1) parts.splice(parts.length - 1, 0, i++);
-                            else parts.splice(parts.length - 2, 1, i++);
-                            uniqueName = parts.join('.');
-                        }
+                        const uniqueName = this.uniqueImageFilename(fileName, imageList);
                         imageList[src] = uniqueName;
 
                         if (imageStyle !== 'originalSource' && imageStyle !== 'base64') {
@@ -972,6 +1318,24 @@ class ServiceWorkerState {
         } catch (_) { return href; }
     }
     
+    uniqueImageFilename(fn, imageList) {
+        const used = new Set(Object.values(imageList || {}));
+        if (!used.has(fn)) return fn;
+        const slash = fn.lastIndexOf('/');
+        const dir = slash >= 0 ? fn.slice(0, slash + 1) : '';
+        const file = slash >= 0 ? fn.slice(slash + 1) : fn;
+        const dot = file.lastIndexOf('.');
+        const stem = dot > 0 ? file.slice(0, dot) : file;
+        const ext = dot > 0 ? file.slice(dot) : '';
+        let i = 1;
+        let candidate = `${dir}${stem}_${i}${ext}`;
+        while (used.has(candidate)) {
+            i += 1;
+            candidate = `${dir}${stem}_${i}${ext}`;
+        }
+        return candidate;
+    }
+
     generateImageFilename(src, options = {}, pageTitle = '') {
         let prefix = options.imagePrefix || '';
         if (prefix) {
@@ -1021,19 +1385,61 @@ class ServiceWorkerState {
     }
     
     async downloadImages(imageList) {
-        const out = [];
-        for (const [src, dest] of Object.entries(imageList || {})) {
+        const entries = Object.entries(imageList || {});
+        const ids = [];
+        const failed = [];
+        for (const [src, dest] of entries) {
             try {
+                if (!dest || !dest.trim()) {
+                    failed.push({ dest: dest || '', error: 'empty filename' });
+                    console.warn('⚠️ Skipping image with empty filename:', src);
+                    continue;
+                }
+                // MV3 Service Worker 无 URL.createObjectURL，大 data URL 直接传给
+                // chrome.downloads.download 超过 ~2MB 会触发 GURL 上限失败。
+                // 统一通过离屏文档转成 blob: URL，彻底突破 2MB 限制。
+                let downloadUrl = src;
+                let createdOffscreenBlob = false;
+                if (typeof src === 'string' && src.startsWith('data:')) {
+                    const blobUrl = await createOffscreenBlobUrl({ dataUrl: src });
+                    if (blobUrl) {
+                        downloadUrl = blobUrl;
+                        createdOffscreenBlob = true;
+                        offscreenBlobUrls.add(blobUrl);
+                    }
+                }
+
                 // Help enforce filename via onDeterminingFilename
-                try { pendingFilenameByUrl.set(src, dest); } catch (_) {}
-                const id = await browser.downloads.download({ url: src, filename: dest, saveAs: false });
-                try { urlByDownloadId.set(id, src); } catch (_) {}
-                out.push(id);
+                try { pendingFilenameByUrl.set(downloadUrl, dest); } catch (_) {}
+                try {
+                    const id = await browser.downloads.download({
+                        url: downloadUrl,
+                        filename: dest,
+                        saveAs: false,
+                        conflictAction: 'uniquify'
+                    });
+                    try { urlByDownloadId.set(id, downloadUrl); } catch (_) {}
+                    ids.push(id);
+                } catch (dlErr) {
+                    pendingFilenameByUrl.delete(downloadUrl);
+                    if (createdOffscreenBlob) {
+                        offscreenBlobUrls.delete(downloadUrl);
+                        revokeOffscreenBlobUrl(downloadUrl);
+                    }
+                    throw dlErr;
+                }
             } catch (e) {
-                console.warn('download image failed', src, e?.message);
+                const msg = e?.message || String(e);
+                failed.push({ dest: dest || '', error: msg });
+                console.warn('download image failed', dest, msg);
             }
         }
-        return out;
+        return {
+            total: entries.length,
+            succeeded: ids.length,
+            failed,
+            ids
+        };
     }
     
     formatTitle(title, options) {
@@ -1041,6 +1447,22 @@ class ServiceWorkerState {
         
         // Basic title formatting
         let formattedTitle = title.trim();
+
+        // Prefer main heading by stripping site suffixes (" - ", " | ")
+        const separators = [' - ', ' | '];
+        for (const sep of separators) {
+            const idx = formattedTitle.indexOf(sep);
+            if (idx > 0) {
+                formattedTitle = formattedTitle.substring(0, idx).trim();
+                break;
+            }
+        }
+
+        // Limit maximum length to prevent overly long titles
+        const MAX_TITLE_LENGTH = 80;
+        if (formattedTitle.length > MAX_TITLE_LENGTH) {
+            formattedTitle = formattedTitle.substring(0, MAX_TITLE_LENGTH).trim();
+        }
         
         // Remove disallowed characters if specified
         if (options.disallowedChars) {
@@ -1080,6 +1502,15 @@ class ServiceWorkerState {
         filename = filename.replace(/\.\.+/g, '.');
         filename = filename.replace(/[\\/]+/g, '_');
 
+        // Chrome downloads API 实测会直接 reject 成 "Invalid filename" 的字符（2026-10-21 探针）：
+        //   - 竖线 |（已在上面处理）
+        //   - 零宽空格等 Unicode 格式字符（\p{Cf}）、控制字符（\p{Cc}）、行/段分隔符
+        //   - 行首的点（Chrome 不允许下载成 dotfile）
+        //   - 行首斜杠（绝对路径）
+        // 飞书这类站点标题里常混进零宽字符，不清理就会整次下载失败。
+        filename = filename.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
+        filename = filename.replace(/^[.\s]+/, '');
+
         // 清理连续的下划线和空格为单个下划线，并去除首尾下划线
         filename = filename.replace(/[_\s]+/g, '_').replace(/^_+|_+$/g, '');
 
@@ -1113,6 +1544,11 @@ class ServiceWorkerState {
             filename += '.md';
         }
 
+        // 最终安全检查：如果文件名为空，使用默认值
+        if (!filename || filename.trim() === '.md') {
+            filename = 'Untitled.md';
+        }
+
         return filename;
     }
     
@@ -1133,14 +1569,25 @@ class ServiceWorkerState {
                 throw new Error('Filename cannot be empty after cleaning');
             }
             
-            // 优先使用 Blob URL；若不可用（MV3 SW 中可能缺失），回退到 data URL
+            // 优先使用 Blob URL；若 SW 中缺失（MV3）且内容较大，经离屏文档建 blob: URL 避免 2MB 上限
             let downloadUrl = '';
+            let createdOffscreenBlob = false;
             try {
                 if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
                     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
                     downloadUrl = URL.createObjectURL(blob);
                 } else {
-                    throw new Error('createObjectURL not available');
+                    const blobUrl = await createOffscreenBlobUrl({
+                        text: markdown,
+                        mimeType: 'text/markdown;charset=utf-8'
+                    });
+                    if (blobUrl) {
+                        downloadUrl = blobUrl;
+                        createdOffscreenBlob = true;
+                        offscreenBlobUrls.add(blobUrl);
+                    } else {
+                        downloadUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(markdown);
+                    }
                 }
             } catch (_) {
                 downloadUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(markdown);
@@ -1148,7 +1595,7 @@ class ServiceWorkerState {
 
             // 记录以便 onDeterminingFilename 强制使用我们提供的名称
             pendingFilenameByUrl.set(downloadUrl, safeFilename);
-
+            
             // 使用Chrome下载API
             const downloadOptions = {
                 url: downloadUrl,
@@ -1157,7 +1604,17 @@ class ServiceWorkerState {
                 saveAs: false // 直接下载到默认位置
             };
             
-            const downloadId = await browser.downloads.download(downloadOptions);
+            let downloadId;
+            try {
+                downloadId = await browser.downloads.download(downloadOptions);
+            } catch (dlErr) {
+                pendingFilenameByUrl.delete(downloadUrl);
+                if (createdOffscreenBlob) {
+                    offscreenBlobUrls.delete(downloadUrl);
+                    revokeOffscreenBlobUrl(downloadUrl);
+                }
+                throw dlErr;
+            }
             // 保存映射以便完成后释放 URL
             urlByDownloadId.set(downloadId, downloadUrl);
             console.log(`📥 下载开始: ${safeFilename} (ID: ${downloadId})`);
@@ -1177,6 +1634,107 @@ class ServiceWorkerState {
 
 const swState = new ServiceWorkerState();
 
+// ============================================================================
+// OFFSCREEN CONVERTER
+// ============================================================================
+// MV3 的 Service Worker 里没有真实 DOM：没有 DOMParser，也没有 document.body。
+// Readability 会抛 `node.hasAttribute is not a function`，Turndown 会抛
+// `Cannot read properties of null (reading 'firstChild')`，两者一挂就只能退回
+// 正则版 fallback，输出变成"一堆链接 + 泄漏的 <script> JSON"。
+// 所以把 Readability + Turndown 放到离屏文档（有真 DOMParser）里跑，
+// 拿回来的 markdown 与浏览器里完全一致。Firefox 没有 chrome.offscreen，自动退回原路径。
+
+const OFFSCREEN_MESSAGE_TYPE = 'md-offscreen-convert';
+const OFFSCREEN_CREATE_BLOB_TYPE = 'md-offscreen-create-blob-url';
+const OFFSCREEN_REVOKE_BLOB_TYPE = 'md-offscreen-revoke-blob-url';
+let offscreenCreating = null;
+let offscreenReady = false;
+
+function isOffscreenSupported() {
+    return typeof chrome !== 'undefined' && chrome.offscreen && typeof chrome.offscreen.createDocument === 'function';
+}
+
+async function ensureOffscreenDocument() {
+    if (!isOffscreenSupported()) return false;
+    // 这一轮 service worker 已经建过，直接用。
+    if (offscreenReady) return true;
+    if (offscreenCreating) {
+        await offscreenCreating;
+        return offscreenReady;
+    }
+
+    offscreenCreating = (async () => {
+        // 扩展重载后，上一份离屏文档有时还活着，里面仍是旧的转换器。
+        // 查到就复用的话，正文清洗的修复会一直停在磁盘上。先关掉再建。
+        try { await chrome.offscreen.closeDocument(); } catch (_) { /* 本来就没有 */ }
+        await chrome.offscreen.createDocument({
+            url: 'background/offscreen.html',
+            reasons: ['DOM_PARSER', 'BLOBS'],
+            justification: 'Converting HTML to Markdown with real DOM parser and creating Blob URLs for large image/markdown downloads'
+        });
+        offscreenReady = true;
+    })().finally(() => {
+        offscreenCreating = null;
+    });
+
+    await offscreenCreating;
+    return offscreenReady;
+}
+
+async function createOffscreenBlobUrl(payload) {
+    if (!isOffscreenSupported()) return null;
+    try {
+        await ensureOffscreenDocument();
+        const response = await chrome.runtime.sendMessage({
+            type: OFFSCREEN_CREATE_BLOB_TYPE,
+            ...payload
+        });
+        return (response && response.ok && response.blobUrl) ? response.blobUrl : null;
+    } catch (e) {
+        console.warn('⚠️ 离屏创建 Blob URL 失败:', e && e.message);
+        return null;
+    }
+}
+
+function revokeOffscreenBlobUrl(blobUrl) {
+    if (!isOffscreenSupported() || !blobUrl) return;
+    chrome.runtime.sendMessage({
+        type: OFFSCREEN_REVOKE_BLOB_TYPE,
+        blobUrl
+    }).catch(() => {});
+}
+
+async function convertViaOffscreen(payload) {
+    if (!isOffscreenSupported()) return null;
+    try {
+        await ensureOffscreenDocument();
+        const response = await chrome.runtime.sendMessage({
+            type: OFFSCREEN_MESSAGE_TYPE,
+            dom: payload.dom,
+            baseURI: payload.baseURI,
+            title: payload.title,
+            options: payload.options || {},
+            clipSelection: !!payload.clipSelection,
+            selection: payload.selection || '',
+            pageTextLength: payload.pageTextLength || 0,
+            captureMode: payload.captureMode || ''
+        });
+        if (!response || !response.ok) {
+            console.warn('⚠️ 离屏转换失败:', response && response.error);
+            return null;
+        }
+        if (!response.markdown || !String(response.markdown).trim()) {
+            console.warn('⚠️ 离屏转换返回空内容');
+            return null;
+        }
+        return response;
+    } catch (e) {
+        console.warn('⚠️ 离屏转换异常:', e && e.message);
+        return null;
+    }
+}
+
+
 // Store default escape function
 if (typeof TurndownService !== 'undefined') {
     TurndownService.prototype.defaultEscape = TurndownService.prototype.escape;
@@ -1189,7 +1747,14 @@ if (typeof TurndownService !== 'undefined') {
 // Register message handler
 browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     console.log('📨 Message received:', message?.type || message?.action);
-    
+
+    // 离屏文档请求由 offscreen.js 处理，这里不能抢答，否则会把它的响应顶掉
+    if (
+        message?.type === OFFSCREEN_MESSAGE_TYPE ||
+        message?.type === OFFSCREEN_CREATE_BLOB_TYPE ||
+        message?.type === OFFSCREEN_REVOKE_BLOB_TYPE
+    ) return undefined;
+
     if (!swState.isInitialized) {
         console.log('⏳ Service worker not initialized, queuing message');
         swState.messageQueue.push({ message, sender, sendResponse });

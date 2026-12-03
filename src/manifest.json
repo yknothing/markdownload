@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MarkDownload - Markdown Web Clipper",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "author": "Gordon Pedsensen",
   "description": "This extension works like a web clipper, but it downloads articles in markdown format.",
   "icons": {
@@ -18,7 +18,8 @@
     "storage",
     "contextMenus",
     "clipboardWrite",
-    "scripting"
+    "scripting",
+    "offscreen"
   ],
   "host_permissions": [
     "<all_urls>"

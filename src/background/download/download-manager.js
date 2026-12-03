@@ -4,6 +4,19 @@
 (function() {
   'use strict';
 
+  // Constants (no magic values)
+  const CONST = Object.freeze({
+    ALLOWED_PROTOCOLS: ['http:', 'https:', 'obsidian:'],
+    MAX_URI_LENGTH: 4096,
+    FILENAME_MAX_LENGTH: 255,
+    DEFAULT_FILENAME_FALLBACK: 'download',
+    UNKNOWN_EXTENSION_PLACEHOLDER: '.unknown',
+    RETRY_MAX_ATTEMPTS: 3,
+    RETRY_BASE_DELAY_MS: 200,
+    XHR_TIMEOUT_MS: 10000,
+    SUSPICIOUS_DOMAIN_PREFIXES: ['localhost', '127.', '0.0.0.0', '10.', '172.16.', '192.168.']
+  });
+
   console.log('🔧 Loading Download Manager module...');
 
   // 🚨 SECURITY: Define SecurityError class for security-related exceptions
@@ -16,6 +29,11 @@
   }
 
   // 🚨 SECURITY: Validate URI for navigation to prevent code injection
+  /**
+   * Validate URI for navigation to prevent code injection
+   * @param {string} uri - 目标导航 URI
+   * @returns {string|null} 验证通过返回原 URI，否则返回 null
+   */
   function validateUriForNavigation(uri) {
     try {
       if (!uri || typeof uri !== 'string') {
@@ -26,10 +44,8 @@
       uri = uri.replace(/[\x00-\x1F\x7F]/g, '');
 
       // 🚨 SECURITY: Only allow HTTP/HTTPS and custom protocols like obsidian://
-      const allowedProtocols = ['http:', 'https:', 'obsidian:'];
       const url = new URL(uri);
-
-      if (!allowedProtocols.includes(url.protocol.toLowerCase())) {
+      if (!CONST.ALLOWED_PROTOCOLS.includes(url.protocol.toLowerCase())) {
         console.warn(`🚨 SECURITY: Blocked unauthorized protocol: ${url.protocol}`);
         throw new SecurityError(`Unauthorized protocol: ${url.protocol}`);
       }
@@ -41,9 +57,9 @@
       }
 
       // 🚨 SECURITY: Limit URI length to prevent DoS
-      if (uri.length > 4096) {
+      if (uri.length > CONST.MAX_URI_LENGTH) {
         console.warn('🚨 SECURITY: URI too long, truncating');
-        uri = uri.substring(0, 4096);
+        uri = uri.substring(0, CONST.MAX_URI_LENGTH);
       }
 
       // 🚨 SECURITY: Validate domain for HTTP/HTTPS URLs
@@ -51,12 +67,7 @@
         const domain = url.hostname.toLowerCase();
 
         // 🚨 SECURITY: Block suspicious domains
-        const suspiciousDomains = [
-          'localhost', '127.0.0.1', '0.0.0.0',
-          '10.0.0.0', '172.16.0.0', '192.168.0.0'
-        ];
-
-        if (suspiciousDomains.some(suspicious => domain.includes(suspicious))) {
+        if (CONST.SUSPICIOUS_DOMAIN_PREFIXES.some(prefix => domain.startsWith(prefix))) {
           console.warn(`🚨 SECURITY: Blocked suspicious domain: ${domain}`);
           throw new SecurityError(`Suspicious domain blocked: ${domain}`);
         }
@@ -169,6 +180,7 @@
       const downloadId = await browser.downloads.download({
         url: markdownUrl,
         filename: filename,
+        conflictAction: 'uniquify',
         saveAs: options.saveAs
       });
 
@@ -286,11 +298,12 @@
         const destPath = folderPath + title.substring(0, title.lastIndexOf('/'));
         const finalPath = destPath && !destPath.endsWith('/') ? destPath + '/' : destPath;
 
-        const imageDownloadId = await browser.downloads.download({
+        // Attempt with retry/backoff
+        const imageDownloadId = await attemptDownloadWithRetry(() => browser.downloads.download({
           url: src,
           filename: finalPath ? finalPath + filename : filename,
           saveAs: false
-        });
+        }), CONST.RETRY_MAX_ATTEMPTS, CONST.RETRY_BASE_DELAY_MS);
 
         // Track image download for cleanup
         trackDownload(imageDownloadId, src);
@@ -369,9 +382,9 @@
         let newFilename = filename;
 
         // Handle unknown extensions
-        if (newFilename.endsWith('.idunno')) {
+        if (newFilename.endsWith(CONST.UNKNOWN_EXTENSION_PLACEHOLDER)) {
           const extension = getExtensionFromMimeType(blob.type);
-          newFilename = filename.replace('.idunno', '.' + extension);
+          newFilename = filename.replace(CONST.UNKNOWN_EXTENSION_PLACEHOLDER, '.' + extension);
 
           // Update markdown with correct filename
           if (!options.imageStyle.startsWith('obsidian')) {
@@ -402,14 +415,18 @@
    * Download image as blob
    */
   function downloadImageBlob(src) {
-    return new Promise((resolve, reject) => {
+    return attemptWithRetry(async () => {
       const xhr = new XMLHttpRequest();
       xhr.open('GET', src);
       xhr.responseType = 'blob';
-      xhr.onload = () => resolve(xhr.response);
-      xhr.onerror = () => reject(new Error('Network error downloading image: ' + src));
-      xhr.send();
-    });
+      xhr.timeout = CONST.XHR_TIMEOUT_MS;
+      return await new Promise((resolve, reject) => {
+        xhr.onload = () => resolve(xhr.response);
+        xhr.onerror = () => reject(new Error('Network error downloading image: ' + src));
+        xhr.ontimeout = () => reject(new Error('Timeout downloading image: ' + src));
+        try { xhr.send(); } catch (e) { reject(e); }
+      });
+    }, CONST.RETRY_MAX_ATTEMPTS, CONST.RETRY_BASE_DELAY_MS);
   }
 
   /**
@@ -488,10 +505,16 @@
   /**
    * Generate valid filename
    */
+  /**
+   * Generate valid filename
+   * @param {string} title - 原始标题
+   * @param {string[]|null} disallowedChars - 禁止字符集合
+   * @returns {string} 安全文件名
+   */
   function generateValidFileName(title, disallowedChars = null) {
     // 修复：提供标题兜底逻辑
     if (!title || (typeof title === 'string' && title.trim().length === 0)) {
-      return 'download';
+      return CONST.DEFAULT_FILENAME_FALLBACK;
     }
 
     let name = String(title);
@@ -513,12 +536,17 @@
       }
     }
 
-    // Ensure maximum filename length (255 characters including extension)
-    if (name.length > 255) {
+      // Ensure maximum filename length (255 characters including extension)
+    if (name.length > CONST.FILENAME_MAX_LENGTH) {
       // Reserve space for extension
       const extension = name.substring(name.lastIndexOf('.'));
-      const maxBaseLength = 255 - extension.length;
+      const maxBaseLength = CONST.FILENAME_MAX_LENGTH - extension.length;
       name = name.substring(0, maxBaseLength) + extension;
+    }
+
+    // Final check: if name became empty after all replacements, use fallback
+    if (!name || name.trim().length === 0) {
+      return CONST.DEFAULT_FILENAME_FALLBACK;
     }
 
     return name;
@@ -536,6 +564,10 @@
   /**
    * Ensure scripts are available in tab
    */
+  /**
+   * Ensure scripts are available in tab
+   * @param {number} tabId - 标签页 ID
+   */
   async function ensureScripts(tabId) {
     try {
       // This would need to be implemented based on existing ensureScripts function
@@ -547,6 +579,11 @@
 
   /**
    * Get merged options (from storage + provided options)
+   */
+  /**
+   * Get merged options (from storage + provided options)
+   * @param {Object} providedOptions - 传入选项
+   * @returns {Promise<Object>} 合并后的选项
    */
   async function getMergedOptions(providedOptions = {}) {
     try {
@@ -572,6 +609,10 @@
   /**
    * Get download statistics
    */
+  /**
+   * Get download statistics
+   * @returns {{activeDownloads:number,trackedDownloads:number[],listenersCount:number}}
+   */
   function getDownloadStats() {
     return {
       activeDownloads: activeDownloads.size,
@@ -582,6 +623,10 @@
 
   /**
    * Clean up completed downloads
+   */
+  /**
+   * Clean up completed downloads
+   * @returns {void}
    */
   function cleanupCompletedDownloads() {
     console.log('🧹 Cleaning up completed downloads...');
@@ -623,6 +668,41 @@
   // Export for Jest testing compatibility
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = self.DownloadManager;
+  }
+
+  /**
+   * Attempt a function with retry and exponential backoff
+   * @param {Function} fn - 返回 Promise 的函数
+   * @param {number} maxAttempts - 最大重试次数
+   * @param {number} baseDelayMs - 基础退避毫秒
+   * @returns {Promise<*>} 成功结果
+   */
+  async function attemptWithRetry(fn, maxAttempts, baseDelayMs) {
+    let attempt = 0;
+    let lastError = null;
+    while (attempt < maxAttempts) {
+      try {
+        return await fn();
+      } catch (error) {
+        lastError = error;
+        attempt++;
+        if (attempt >= maxAttempts) break;
+        const delay = baseDelayMs * Math.pow(2, attempt - 1);
+        await new Promise(r => setTimeout(r, delay));
+      }
+    }
+    throw lastError || new Error('Operation failed');
+  }
+
+  /**
+   * Attempt a downloads.download with retry
+   * @param {Function} downloadFn - 执行下载的函数
+   * @param {number} maxAttempts - 最大重试次数
+   * @param {number} baseDelayMs - 基础退避毫秒
+   * @returns {Promise<number>} 下载 ID
+   */
+  async function attemptDownloadWithRetry(downloadFn, maxAttempts, baseDelayMs) {
+    return attemptWithRetry(downloadFn, maxAttempts, baseDelayMs);
   }
 
 })();

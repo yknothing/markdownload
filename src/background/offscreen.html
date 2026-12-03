@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>MarkDownload Offscreen Converter</title>
+</head>
+<body>
+  <!--
+    离屏文档（MV3 Offscreen Document）：
+    MV3 的 Service Worker 里没有真实 DOM（没有 DOMParser、document.body），
+    Readability 和 Turndown 都需要真 DOM，所以把它们放在这里跑。
+  -->
+  <script src="Readability.js"></script>
+  <script src="turndown.js"></script>
+  <script src="turndown-plugin-gfm.js"></script>
+  <script src="offscreen.js"></script>
+</body>
+</html>
