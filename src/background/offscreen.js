@@ -235,6 +235,9 @@
         return;
       }
       if (keepWithDocument(n)) return;
+      // 文章内部的 aside 经常是正文附块（相关代码、引用卡），不是页面侧栏。
+      // 侧栏 aside 在 article/main 外面，仍然删。
+      if (tag === 'ASIDE' && n.closest && n.closest('article, main, [role="main"]')) return;
       n.remove();
     });
 
@@ -271,6 +274,11 @@
       // 多个正文块并列时，下钻会只留下最长的那一块，高亮和表格就被切掉。
       if (blockChildren >= 2) break;
       if (!best || bestLen < 200 || bestLen < curLen * 0.95) break;
+      // 下钻到「最长的孩子」会把旁边的正文附块切掉，例如文章末尾的相关代码卡片。
+      const asides = cur.querySelectorAll ? cur.querySelectorAll('aside') : [];
+      const dropsAside = Array.from(asides).some((a) =>
+        normLen(a.textContent) > 40 && a !== best && !best.contains(a));
+      if (dropsAside) break;
       cur = best;
     }
     return cur;
@@ -283,6 +291,30 @@
     stripBoilerplate(clone);
     const main = pickMainContentNode(clone) || clone;
     return main.innerHTML || '';
+  }
+
+  // 侧栏、评论、广告。不含 related：文章末尾的「相关代码 / 相关阅读」是正文附块。
+  const ASIDE_CHROME_RE = /(^|[-_])(sidebar|side-bar|sidenav|navbar|menu|advert|advertisement|comment|comments|pagination|pager)([-_]|$)/i;
+
+  /** Readability 会把 aside 整段删掉。文章或 main 里的附块要补回转换结果。 */
+  function restoreContentAsides(html, doc) {
+    if (!doc || !doc.querySelectorAll) return html;
+    const all = Array.from(doc.querySelectorAll('article aside, main aside, [role="main"] aside'));
+    const asides = all.filter((a) => {
+      if (a.parentElement && a.parentElement.closest('aside')) return false;
+      const cls = `${a.getAttribute('class') || ''} ${a.id || ''}`;
+      if (ASIDE_CHROME_RE.test(cls)) return false;
+      // 一两字的标记留下没意义。一句话的相关卡片要留下。
+      return normLen(a.textContent) > 8;
+    });
+    if (!asides.length) return html;
+    const have = normText(stripTags(html));
+    const missing = asides.filter((a) => {
+      const snippet = normText(a.textContent).slice(0, 80);
+      return snippet && !have.includes(snippet);
+    });
+    if (!missing.length) return html;
+    return html + missing.map((a) => a.outerHTML).join('');
   }
 
   function sanitizePathSegment(value, fallback = 'Untitled', maxLen = 120) {
@@ -436,10 +468,107 @@
     });
   }
 
+  /**
+   * 页面 HTML 是不可信输入。MV3 扩展页的 CSP 禁止内联事件（script-src 'self'）。
+   * DOMParser 在解析 onclick / onerror 时就会记一条
+   * “Executing inline event handler violates CSP”，并出现在 chrome://extensions 的错误页。
+   * 必须在解析前从标签上拿掉这些属性和 javascript: URL，解析之后再扫一遍兜底。
+   */
+  function findTagEnd(src, start) {
+    let quote = '';
+    for (let i = start; i < src.length; i++) {
+      const c = src[i];
+      if (quote) {
+        if (c === quote) quote = '';
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        quote = c;
+        continue;
+      }
+      if (c === '>') return i + 1;
+    }
+    return src.length;
+  }
+
+  function sanitizeTag(tag) {
+    const open = /^<\/?[^<>\s/>]+/i.exec(tag);
+    if (!open || tag.startsWith('</')) return tag;
+    let rest = tag.slice(open[0].length).replace(/\s*\/?\s*>$/, '');
+    const selfClose = /\/\s*>$/.test(tag);
+    const kept = [];
+    const re = /([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+    let match;
+    while ((match = re.exec(rest))) {
+      const name = match[1];
+      const lower = name.toLowerCase();
+      const hasValue = match[0].includes('=');
+      const value = match[2] != null ? match[2] : match[3] != null ? match[3] : (match[4] || '');
+      if (lower.length > 2 && lower.startsWith('on')) continue;
+      if (lower === 'srcdoc') continue;
+      if (hasValue && /^(?:href|src|action|formaction|poster|xlink:href)$/.test(lower) && /^\s*javascript:/i.test(value)) {
+        kept.push(`${name}="#"`);
+        continue;
+      }
+      kept.push(match[0]);
+    }
+    return `${open[0]}${kept.length ? ` ${kept.join(' ')}` : ''}${selfClose ? ' />' : '>'}`;
+  }
+
+  function neutralizeActiveHtml(html) {
+    const src = String(html || '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+      .replace(/<script\b[^>]*\/?>/gi, '');
+    let out = '';
+    for (let i = 0; i < src.length;) {
+      if (src[i] !== '<') {
+        out += src[i];
+        i += 1;
+        continue;
+      }
+      if (src.startsWith('<!--', i)) {
+        const end = src.indexOf('-->', i + 4);
+        const next = end === -1 ? src.length : end + 3;
+        out += src.slice(i, next);
+        i = next;
+        continue;
+      }
+      const end = findTagEnd(src, i);
+      out += sanitizeTag(src.slice(i, end));
+      i = end;
+    }
+    return out;
+  }
+
+  function dropInlineHandlers(root) {
+    if (!root || !root.querySelectorAll) return;
+    const nodes = [root];
+    root.querySelectorAll('*').forEach((el) => nodes.push(el));
+    nodes.forEach((el) => {
+      if (!el.attributes) return;
+      Array.from(el.attributes).forEach((attr) => {
+        const name = attr.name.toLowerCase();
+        if ((name.length > 2 && name.startsWith('on')) || name === 'srcdoc') {
+          el.removeAttribute(attr.name);
+          return;
+        }
+        if (/^(?:href|src|action|formaction|poster|xlink:href)$/.test(name) && /^\s*javascript:/i.test(attr.value)) {
+          el.setAttribute(attr.name, '#');
+        }
+      });
+    });
+  }
+
+  function parsePageHtml(html) {
+    const doc = new DOMParser().parseFromString(neutralizeActiveHtml(html), 'text/html');
+    dropInlineHandlers(doc.documentElement || doc);
+    return doc;
+  }
+
   function countContentImages(html) {
     if (!html) return 0;
     try {
-      const d = new DOMParser().parseFromString(`<div id="__c">${html}</div>`, 'text/html');
+      const d = parsePageHtml(`<div id="__c">${html}</div>`);
       const root = d.getElementById('__c');
       if (!root) return 0;
       let n = 0;
@@ -454,7 +583,7 @@
 
   /** 把页面 HTML 解析成 Readability 的文章对象；Readability 失败时退回 body */
   function extractArticle(dom, baseURI, fallbackTitle, captureMode = '') {
-    const doc = new DOMParser().parseFromString(dom, 'text/html');
+    const doc = parsePageHtml(dom);
 
     // 关键：DOMParser 生成的是一个"游离文档"，它的 baseURI 是离屏文档自己的地址
     // （chrome-extension://<id>/...）。Readability 会用它把相对链接/图片绝对化，
@@ -472,6 +601,8 @@
     // Readability 会把嵌套 div 摊成 p，data-block-type 跟着没了。
     // 在它和文档模式摘外壳之前，先把飞书块改成标题、列表、引用。
     rewriteFeishuBlocks(doc.body || doc);
+    // 语言类名经常在 pre 外面。Readability 会拆掉包裹层，先抄到 code 上。
+    hoistCodeLanguage(doc.body || doc);
 
     // 滚动合并已经只收正文块（无侧栏/导航），直接走文档模式避免 Readability 按新闻规则误杀多图。
     if (captureMode === 'scroll-merge') {
@@ -534,11 +665,20 @@
 
   /** 清洗正文 HTML：去掉脚本/样式，绝对化链接与图片地址 */
   function sanitizeContent(html, baseURI) {
-    const doc = new DOMParser().parseFromString(`<div id="__md_root">${html}</div>`, 'text/html');
+    const doc = parsePageHtml(`<div id="__md_root">${html}</div>`);
     const root = doc.getElementById('__md_root');
     if (!root) return html;
 
     root.querySelectorAll('script, style, noscript, template, link, meta').forEach((n) => n.remove());
+    normalizeCodeBlocks(root);
+    dropHiddenImages(root);
+    // 只剩图标、没有文字的链接（分享按钮、行号锚点）转出来是 [](url)。
+    root.querySelectorAll('a[href]').forEach((a) => {
+      if (a.closest('pre')) return;
+      if ((a.textContent || '').trim()) return;
+      if (a.querySelector('img')) return;
+      a.remove();
+    });
 
     root.querySelectorAll('a[href]').forEach((a) => {
       const abs = resolveUrl(a.getAttribute('href'), baseURI);
@@ -556,6 +696,115 @@
   }
 
   /**
+   * MkDocs / Material 的代码块不是 <pre><code> 紧挨着：
+   * <pre> 里先放一个空 span 和复制按钮 nav，<code> 才是第三个子节点，
+   * 每一行还有一个空的 <a href="#__codelineno-N">。
+   * Turndown 因此不把它当围栏代码，而是当成带兄弟节点的行内 code，
+   * 空锚点变成 [](页面地址#__codelineno-N)，围栏也消失。
+   */
+  function languageOn(el) {
+    if (!el || !el.getAttribute) return '';
+    const cls = el.getAttribute('class') || '';
+    const viaClass = cls.match(/(?:^|\s)(?:language|lang)-([A-Za-z0-9_+-]+)/)
+      || cls.match(/(?:^|\s)highlight-source-([A-Za-z0-9_+-]+)/);
+    if (!viaClass) return '';
+    if (viaClass[1] === 'highlight' || viaClass[1] === 'text') return '';
+    return viaClass[1];
+  }
+
+  /** 语言类名可能在 code 上，也可能在 pre 外面的包裹层上。 */
+  function codeLanguage(el) {
+    let cur = el;
+    for (let depth = 0; cur && depth < 5; depth += 1, cur = cur.parentElement) {
+      const lang = languageOn(cur);
+      if (lang) return lang;
+    }
+    return '';
+  }
+
+  function inlineImageHidden(img) {
+    const style = (img.getAttribute('style') || '').toLowerCase();
+    return /opacity\s*:\s*0(?:\.0+)?(?!\d|\.)/.test(style) || /visibility\s*:\s*hidden/.test(style);
+  }
+
+  /** aria-hidden 的图，以及同一容器里叠在可见图下面的透明空图，都不是正文。 */
+  function dropHiddenImages(root) {
+    root.querySelectorAll('img').forEach((img) => {
+      if (!img.isConnected) return;
+      const marked = img.getAttribute('aria-hidden') === 'true' || img.hasAttribute('hidden');
+      if (marked) {
+        img.remove();
+        return;
+      }
+      if (!inlineImageHidden(img)) return;
+      if ((img.getAttribute('alt') || '').trim()) return;
+      const parent = img.parentElement;
+      if (!parent) return;
+      const hasVisibleSibling = Array.from(parent.querySelectorAll('img')).some((other) => {
+        if (other === img || !other.isConnected) return false;
+        if (other.getAttribute('aria-hidden') === 'true' || other.hasAttribute('hidden')) return false;
+        if (inlineImageHidden(other)) return false;
+        return true;
+      });
+      if (hasVisibleSibling) img.remove();
+    });
+  }
+
+  function hoistCodeLanguage(root) {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('pre').forEach((pre) => {
+      const lang = codeLanguage(pre);
+      if (!lang) return;
+      let code = pre.querySelector('code');
+      if (!code) {
+        code = (pre.ownerDocument || root.ownerDocument).createElement('code');
+        while (pre.firstChild) code.appendChild(pre.firstChild);
+        pre.appendChild(code);
+      }
+      const cls = code.getAttribute('class') || '';
+      const escaped = lang.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp('(?:^|\\s)language-' + escaped + '(?:\\s|$)').test(cls)) return;
+      code.setAttribute('class', `${cls} language-${lang}`.trim());
+    });
+  }
+
+  /** 文章模式不会再跑一遍外壳清理。目录、页眉页脚、侧栏 aside 在这里删。 */
+  function stripInnerChrome(html) {
+    const doc = parsePageHtml(`<div id="__md_root">${html}</div>`);
+    const root = doc.getElementById('__md_root');
+    if (!root) return html;
+    root.querySelectorAll('nav, header, footer, [role="navigation"], [role="banner"]').forEach((n) => n.remove());
+    root.querySelectorAll('aside').forEach((a) => {
+      const cls = `${a.getAttribute('class') || ''} ${a.id || ''}`;
+      if (ASIDE_CHROME_RE.test(cls)) a.remove();
+    });
+    return root.innerHTML;
+  }
+
+  function normalizeCodeBlocks(root) {
+    root.querySelectorAll('td.linenos, .linenodiv, .line-numbers-rows').forEach((n) => n.remove());
+    root.querySelectorAll('table.highlighttable').forEach((table) => {
+      const pre = table.querySelector('pre');
+      if (pre) table.replaceWith(pre);
+    });
+    root.querySelectorAll('a[href]').forEach((a) => {
+      const href = a.getAttribute('href') || '';
+      if (!/#__codelineno-/.test(href)) return;
+      const text = a.textContent || '';
+      if (text) a.replaceWith(root.ownerDocument.createTextNode(text));
+      else a.remove();
+    });
+    root.querySelectorAll('pre').forEach((pre) => {
+      pre.querySelectorAll('nav, button').forEach((n) => n.remove());
+      const code = pre.querySelector('code');
+      if (!code) return;
+      Array.from(pre.children).forEach((child) => {
+        if (child !== code) child.remove();
+      });
+    });
+  }
+
+  /**
    * 把 Readability 降级的 H1 提回来。
    *
    * Readability 认为「标题已经进了 title 字段」，会把正文里第一个 H1 改成 H2。
@@ -570,7 +819,7 @@
       const origText = normText(origH1.textContent);
       if (!origText) return { html, restored: false };
 
-      const doc = new DOMParser().parseFromString(`<div id="__md_root">${html}</div>`, 'text/html');
+      const doc = parsePageHtml(`<div id="__md_root">${html}</div>`);
       const root = doc.getElementById('__md_root');
       if (!root) return { html, restored: false };
 
@@ -882,26 +1131,32 @@
       }
     });
 
-    // 代码块：保留语言标记 + 按内容长度扩围栏
-    service.addRule('markdownloadFencedCode', {
-      filter: (node) => node.nodeName === 'PRE' && node.firstChild && node.firstChild.nodeName === 'CODE',
-      replacement: (content, node) => {
-        const codeNode = node.firstChild;
-        const cls = codeNode.getAttribute('class') || '';
-        const viaClass = cls.match(/language-([^\s]+)/) || cls.match(/lang-([^\s]+)/);
-        const code = codeNode.textContent || '';
-        const fenceChar = (options.fence || '```').charAt(0);
-        let fenceSize = 3;
-        const fenceRegex = new RegExp(`${fenceChar}{3,}`, 'g');
-        let m;
-        while ((m = fenceRegex.exec(code))) {
-          if (m[0].length >= fenceSize) fenceSize = m[0].length + 1;
+    // 代码块：保留语言标记 + 按内容长度扩围栏。
+    // 用户选了缩进风格时不要盖掉 Turndown 自己的缩进规则。
+    if ((options.codeBlockStyle || 'fenced') !== 'indented') {
+      service.addRule('markdownloadFencedCode', {
+        filter: (node) => {
+          if (node.nodeName !== 'PRE') return false;
+          if (node.closest && node.closest('td.linenos, .linenodiv')) return false;
+          if (node.querySelector && node.querySelector('code')) return true;
+          return !!codeLanguage(node);
+        },
+        replacement: (content, node) => {
+          const codeNode = node.querySelector && node.querySelector('code');
+          const lang = codeLanguage(codeNode || node);
+          const code = (codeNode ? codeNode.textContent : node.textContent) || '';
+          const fenceChar = (options.fence || '```').charAt(0);
+          let fenceSize = 3;
+          const fenceRegex = new RegExp(`${fenceChar}{3,}`, 'g');
+          let m;
+          while ((m = fenceRegex.exec(code))) {
+            if (m[0].length >= fenceSize) fenceSize = m[0].length + 1;
+          }
+          const fence = fenceChar.repeat(fenceSize);
+          return `\n\n${fence}${lang}\n${code.replace(/\n$/, '')}\n${fence}\n\n`;
         }
-        const fence = fenceChar.repeat(fenceSize);
-        const lang = viaClass ? viaClass[1] : '';
-        return `\n\n${fence}${lang}\n${code.replace(/\n$/, '')}\n${fence}\n\n`;
-      }
-    });
+      });
+    }
 
     return service;
   }
@@ -934,22 +1189,22 @@
       const docLen = normLen(stripTags(docHtml));
 
       const lowTextCoverage = pageLen > 300 && articleLen < pageLen * 0.5 && docLen > articleLen * 1.2;
-      let lostImages = false;
-      if (!lowTextCoverage) {
-        const articleImgs = countContentImages(article.content);
-        const docImgs = countContentImages(docHtml);
-        if (docImgs >= 2 && articleImgs < docImgs
+      const countPres = (html) => (String(html || '').match(/<pre[\s>]/gi) || []).length;
+      const articleImgs = countContentImages(article.content);
+      const docImgs = countContentImages(docHtml);
+      const lostCode = countPres(docHtml) > countPres(article.content) && docLen >= articleLen;
+      // 图片几乎不占文字量，所以不能要求文档模式的文字比文章模式更多。
+      // 短页面也会被 Readability 收成「只剩一个代码块」。
+      const lostImages = docImgs > articleImgs
+        && (articleImgs === 0 || (docImgs >= 2
           && docLen >= articleLen * 0.8
-          && docLen <= Math.max(articleLen * 2.5, 4000)) {
-          lostImages = true;
-        }
-      }
+          && docLen <= Math.max(articleLen * 2.5, 4000)));
 
-      if (lowTextCoverage || lostImages) {
+      if (lowTextCoverage || lostImages || lostCode) {
         contentHtml = docHtml;
         mode = 'document';
         console.log('[offscreen] 改用文档模式:', {
-          reason: lowTextCoverage ? 'text-coverage' : 'image-retention',
+          reason: lowTextCoverage ? 'text-coverage' : (lostCode ? 'code-retention' : 'image-retention'),
           articleLen, pageLen, docLen
         });
       }
@@ -964,6 +1219,8 @@
       restoredH1 = fixed.restored;
     }
 
+    if (mode !== 'selection') contentHtml = restoreContentAsides(contentHtml, article.__doc);
+    if (mode !== 'selection') contentHtml = stripInnerChrome(contentHtml);
     const cleanHtml = sanitizeContent(contentHtml, article.baseURI);
 
     const imageList = {};

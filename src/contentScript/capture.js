@@ -342,6 +342,7 @@
 
     const tag = node.tagName;
     if (SKIP_TAGS.has(tag)) return;
+    if (tag === 'IMG' && omitSerializedImage(node)) return;
 
     // 正文里的 SVG / Canvas 图表替换成独立 <img>，避免离屏端把 SVG 坐标字碾进正文或整块删掉。
     if (graphicSnapshots.has(node)) {
@@ -493,6 +494,52 @@
       if (typeof t === 'string' && t.length > 0) return t.replace(/\s/g, '').length;
     } catch (_) { /* 老浏览器/异常情况退回 textContent */ }
     return textLen(body);
+  }
+
+  function imageVisuallyHidden(img) {
+    if (img.getAttribute('aria-hidden') === 'true' || img.hasAttribute('hidden')) return true;
+    const style = (img.getAttribute('style') || '').toLowerCase();
+    if (/opacity\s*:\s*0(?:\.0+)?(?!\d|\.)/.test(style) || /visibility\s*:\s*hidden/.test(style)) return true;
+    try {
+      const cs = getComputedStyle(img);
+      if (cs && (Number(cs.opacity) === 0 || cs.visibility === 'hidden')) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  /**
+   * 不序列化装饰图和叠在同一张图下面的透明帧。
+   * 单独一张还在淡入的图留着，避免把懒加载图删掉。
+   */
+  function omitSerializedImage(img) {
+    if (!imageVisuallyHidden(img)) return false;
+    if (img.getAttribute('aria-hidden') === 'true' || img.hasAttribute('hidden')) return true;
+    if ((img.getAttribute('alt') || '').trim()) return false;
+    const parent = img.parentElement;
+    if (!parent) return false;
+    return Array.from(parent.querySelectorAll('img')).some((other) => other !== img && !imageVisuallyHidden(other));
+  }
+
+  /**
+   * 正文区域里、去掉导航和页脚之后的文字量。
+   * 用整段 article.innerText 当覆盖率分母时，文章里的目录会把分母撑大，
+   * 正确删掉目录也会被报成漏抓。
+   */
+  function mainVisibleTextLength() {
+    const root = document.querySelector('article')
+      || document.querySelector('[role="main"]')
+      || document.querySelector('main');
+    if (!root) return 0;
+    const skip = 'nav, header, footer, script, style, noscript, [role="navigation"], [role="banner"]';
+    let total = 0;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(skip) || parent.closest('[aria-hidden="true"]')) continue;
+      total += String(node.nodeValue || '').replace(/\s/g, '').length;
+    }
+    return total;
   }
 
   function isScrollable(el) {
@@ -1039,6 +1086,7 @@
       title: document.title,
       url: location.href,
       pageTextLength,
+      mainTextLength: mainVisibleTextLength(),
       staticText,
       imageCount,
       iframeSummary,

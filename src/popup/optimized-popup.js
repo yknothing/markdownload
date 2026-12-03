@@ -160,6 +160,12 @@ class ContentExtractor {
                 title: document.title || '无标题',
                 url: window.location.href,
                 pageTextLength: (document.body && document.body.innerText || '').replace(/\s/g, '').length,
+                mainTextLength: (() => {
+                    const root = document.querySelector('article')
+                        || document.querySelector('[role="main"]')
+                        || document.querySelector('main');
+                    return root ? (root.innerText || '').replace(/\s/g, '').length : 0;
+                })(),
                 captureMode: 'legacy-outerHTML',
                 virtualized: false,
                 shadowHosts: 0
@@ -308,7 +314,7 @@ async function convertToMarkdown() {
             
             // 显示结果
             displayMarkdownPreview(response.markdown);
-            showCaptureStats(currentStats, extractedContent);
+            showCaptureStats(currentStats, extractedContent, response.markdown);
             showStatus('success', '转换完成！');
             
             // 启用下载按钮
@@ -523,6 +529,22 @@ function displayPageInfo(pageInfo) {
     }
 }
 
+/**
+ * 读者会读到的字数。去掉图片地址、链接地址和围栏标记，
+ * 否则一串 URL 会把「字符」撑得比正文还长。
+ */
+function readableMeasure(markdown) {
+    let text = String(markdown || '');
+    text = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => `\n${code}\n`);
+    text = text.replace(/!\[([^\]]*)\]\([^)\n]*\)/g, ' $1 ');
+    text = text.replace(/\[([^\]]*)\]\([^)\n]*\)/g, ' $1 ');
+    text = text.replace(/https?:\/\/\S+/g, ' ');
+    text = text.replace(/^#{1,6}\s+/gm, '');
+    text = text.replace(/[*_~`>|]/g, ' ');
+    const chars = text.replace(/\s+/g, '').length;
+    return { chars };
+}
+
 function displayMarkdownPreview(markdown) {
     const previewElement = document.getElementById('markdown-preview');
     const wordCountElement = document.getElementById('word-count');
@@ -531,57 +553,57 @@ function displayMarkdownPreview(markdown) {
         previewElement.textContent = markdown;
         previewElement.classList.add('show');
         
-        // 更新字数统计
         if (wordCountElement) {
-            const charCount = markdown.length;
-            const wordCount = markdown.split(/\s+/).filter(word => word.length > 0).length;
-            wordCountElement.textContent = `${wordCount} 词，${charCount} 字符`;
+            const { chars } = readableMeasure(markdown);
+            wordCountElement.textContent = `正文 ${chars} 字`;
         }
     }
 }
 
 /**
- * 显示抓取诊断：页面有多少字、实际转出多少字。
+ * 抓取诊断只报告模式和真正的异常。
  *
- * 为什么要有这块：飞书这类站点出问题时，预览看起来「转换成功」，只是内容少了一截，
- * 用户没法判断是页面本身就这么点字，还是扩展漏抓了。把覆盖率先摆出来，
- * 一眼就能看出「抓了 244 / 页面 3120 字」这种问题。
+ * 以前把 Markdown 源码长度（含图片地址、空锚点）除以整页 innerText，
+ * 得到的百分比既可能是漏抓，也可能只是单位不一样，166% 看起来像成功。
+ * 字数改到预览标题上，按读者能读到的正文计。这里只在正文明显短于
+ * 可见正文、或明显长出一截时才给出百分比。
  */
-function showCaptureStats(stats, captureInfo) {
+function showCaptureStats(stats, captureInfo, markdown) {
     const el = document.getElementById('capture-stats');
     if (!el) return;
 
     const info = captureInfo || {};
-    const pageLen = (stats && stats.pageTextLength) || info.pageTextLength || 0;
-    const outLen = (stats && stats.outputTextLength) || 0;
     const mode = (stats && stats.mode) || 'article';
+    const prose = readableMeasure(markdown || '').chars;
+    const scrolled = info.captureMode === 'scroll-merge';
+    const base = scrolled
+        ? ((stats && stats.pageTextLength) || info.pageTextLength || 0)
+        : (info.mainTextLength || 0);
+    // 选区模式的正文本来就短于整篇文章，这个比值不是漏抓。
+    const pct = mode === 'selection' || !(base > 200 && prose > 0)
+        ? null
+        : Math.round((prose / base) * 100);
+    const under = pct !== null && pct < 60;
+    const over = pct !== null && pct > 160;
 
-    if (!pageLen && !outLen) {
+    const parts = [];
+    if (mode === 'document') parts.push('文档模式');
+    if (info.fromIframe) parts.push('内嵌框架');
+    if (scrolled) parts.push(`滚动合并 ${info.scrolledBlocks || 0} 块`);
+    if (info.shadowHosts) parts.push(`Shadow DOM ${info.shadowHosts} 处`);
+
+    const blockedFrames = info.blockedIframes || 0;
+    const suspicious = under || over || info.captureMode === 'legacy-outerHTML' || blockedFrames > 0;
+    if (blockedFrames > 0) parts.push(`⚠️ 含 ${blockedFrames} 个未抓取内嵌框架`);
+    else if (under) parts.push(`⚠️ 可能漏抓，约为可见正文的 ${pct}%`);
+    else if (over) parts.push(`⚠️ 可能重复，约为可见正文的 ${pct}%`);
+    else if (info.captureMode === 'legacy-outerHTML') parts.push('⚠️ 可能漏抓');
+
+    if (!parts.length) {
         el.className = 'capture-stats';
         el.textContent = '';
         return;
     }
-
-    const pct = pageLen > 0 ? Math.round((outLen / pageLen) * 100) : null;
-    const parts = [];
-
-    if (pct !== null) {
-        parts.push(`抓到 ${outLen} / 页面 ${pageLen} 字（${pct}%）`);
-    } else {
-        parts.push(`转出 ${outLen} 字`);
-    }
-
-    if (mode === 'document') parts.push('文档模式');
-    if (info.fromIframe) parts.push('内嵌框架');
-    if (info.captureMode === 'scroll-merge') {
-        parts.push(`滚动合并 ${info.scrolledBlocks || 0} 块`);
-    }
-    if (info.shadowHosts) parts.push(`Shadow DOM ${info.shadowHosts} 处`);
-
-    const blockedFrames = info.blockedIframes || 0;
-    const suspicious = (pct !== null && pct < 60) || info.captureMode === 'legacy-outerHTML' || blockedFrames > 0;
-    if (blockedFrames > 0) parts.push(`⚠️ 含 ${blockedFrames} 个未抓取内嵌框架`);
-    else if (suspicious) parts.push('⚠️ 可能漏抓');
 
     el.textContent = parts.join(' · ');
     el.className = 'capture-stats show' + (suspicious ? ' warn' : '');
