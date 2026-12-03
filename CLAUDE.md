@@ -40,17 +40,17 @@ npm run test:performance
 
 ### Building
 ```bash
-# Build the extension (run from root)
+# Build the Chrome MV3 package from the repository root
 npm run build
 
-# Build and test together
-npm run build:test
+# Pack and load it in Chrome for Testing
+npm run deploy:chrome
 
-# Start Firefox Developer with live reload (run from root)
-npm run start:dev
+# Requirement-driven browser E2E (release gate)
+npm run e2e:req
 ```
 
-Note: The actual build happens in `src/` directory via `cd src && npm run build`, but the npm scripts at root handle this automatically.
+`npm run build` runs `scripts/deploy-chrome.js --no-launch`. It writes `dist/chrome/` and `dist/markdownload-chrome-<version>.zip`. There is no `src/package.json` and no `web-ext` build.
 
 ### Coverage & Quality
 ```bash
@@ -76,21 +76,21 @@ npm run ci:validate
 
 ```
 src/
-├── background/              # Service worker and background scripts
-│   ├── core/               # Core modules (initialization, error handling, async utils)
-│   ├── business/           # Business logic (download processor)
-│   ├── converters/         # HTML-to-Markdown conversion (turndown-manager)
-│   ├── download/           # Download management
-│   ├── extractors/         # Content extraction utilities
-│   ├── api/               # Browser API wrappers
-│   ├── polyfills/         # DOM polyfills for service worker
-│   ├── background.js      # Main background script (48k lines - being modularized)
-│   ├── Readability.js     # Mozilla's content extraction library
-│   └── turndown.js        # HTML-to-Markdown converter
-├── contentScript/          # Runs in web page context for DOM extraction
-├── popup/                  # Extension popup UI
-├── options/                # Extension options/settings page
-└── shared/                 # Shared utilities and constants
+├── background/
+│   ├── production-service-worker.js  # manifest service worker (ships)
+│   ├── offscreen.html / offscreen.js # real-DOM Readability + Turndown (ships)
+│   ├── polyfills/dom-polyfill.js     # ships
+│   ├── Readability.js, turndown.js, turndown-plugin-gfm.js
+│   ├── service-worker.js, background.js, core/, api/, converters/, ...
+│   │   # kept for Jest; not copied into dist/chrome
+├── contentScript/
+│   ├── capture.js          # injected by the popup (ships)
+│   └── contentScript.js    # legacy; Jest only
+├── popup/
+│   ├── optimized-popup.html / optimized-popup.js  # action popup (ships)
+│   └── popup.html          # legacy; Jest only
+├── options/                # options page (ships)
+└── shared/                 # context-menus.js and default-options.js ship
 
 tests/
 ├── unit/                   # Unit tests for individual components
@@ -106,7 +106,9 @@ tests/
 
 ### Key Architectural Patterns
 
-**Modular Service Worker Architecture**: The background script is being refactored from a 5971-line monolith into focused modules:
+**Chrome MV3 runtime**: `manifest.json` loads `background/production-service-worker.js` and `popup/optimized-popup.html`. The service worker has no DOM, so conversion goes through `background/offscreen.html`. The popup injects `contentScript/capture.js`. Older modular files under `background/core/` and `background/service-worker.js` are not on that path.
+
+**Historical modular split** (unit tests, not the shipped service worker):
 - `core/`: Initialization, error handling, lifecycle management
 - `business/`: Download processing logic
 - `converters/`: Turndown service management
@@ -131,24 +133,25 @@ tests/
 
 ### Testing Strategy
 
-The test suite follows a comprehensive pyramid with strict coverage requirements:
+Jest still lives under `tests/`. Those coverage numbers are not enforced by the 4.1.0 GitHub workflows.
 
-**Coverage Targets**:
+**Jest coverage figures recorded in older notes** (not the release gate):
 - Global: 85% lines, 80% functions, 75% branches, 85% statements
 - Background scripts: 80% lines minimum
 - Content scripts: 80% lines minimum
 
-**Quality Gates** (enforced in CI):
-- Pass rate: ≥95% of all tests
-- Coverage: Must meet minimum thresholds
-- Security: No high/critical vulnerabilities
-- Performance: <5 minutes total, <1 second per test
+**Release gate** (GitHub Actions `ci.yml`, `quality-gates.yml`, `release.yml`):
+- `package.json`, `package-lock.json`, `src/manifest.json`, and `service-worker-config.js` versions match
+- `npm run health-check`
+- `npm run build` produces `dist/markdownload-chrome-<version>.zip`
+- The historical Jest suite is not that gate. `npm run e2e:req` is the browser gate and runs locally.
 
 **Test Categories**:
 1. Unit tests (`tests/unit/`): Individual functions and components
 2. Integration tests (`tests/integration/`): Component interactions
 3. Boundary tests: Edge cases and error conditions
-4. E2E tests (`tests/e2e/`): Complete user workflows
+4. Jest E2E (`tests/e2e/`): jsdom workflow tests
+5. Browser E2E (`e2e/run.js`, `npm run e2e:req`): real Chrome, requirement catalog in `specs/requirements.json`
 
 **Progressive Ratchet Strategy**: Coverage thresholds are incrementally raised as coverage improves. Never lower existing thresholds.
 
@@ -168,7 +171,9 @@ npx jest --testNamePattern="filename"
 
 ### Key Files to Understand
 
-**src/background/background.js**: Main conversion logic (being refactored)
+**src/background/production-service-worker.js**: shipped service worker (downloads, offscreen conversion, menu creation)
+
+**src/background/background.js**: legacy conversion logic exercised by Jest, not the shipped worker
 - `convertTabToMarkdown()`: Coordinates the entire conversion process
 - `getMarkdown()`: HTML-to-Markdown conversion via Turndown
 - `textReplace()`: Template variable substitution

@@ -15,10 +15,9 @@ npm test
 npm run test:watch     # Watch mode
 npm run test:coverage  # With coverage
 
-# Build extension
-cd src
-npm install
+# Build the Chrome package from the repository root
 npm run build
+npm run deploy:chrome
 ```
 
 ## Development Workflow
@@ -78,43 +77,30 @@ Our testing approach follows a comprehensive pyramid:
 
 ### Workflows Overview
 
-#### 1. Continuous Integration (`ci.yml`)
-**Triggers**: Push/PR to main/develop branches
+#### 1. Continuous Integration (`ci.yml`) and Quality Gates (`quality-gates.yml`)
+**Triggers**: Push/PR to `main` or `develop`
 
-**Stages**:
-- **Pre-checks**: Validate changes and manifest
-- **Security Scan**: Audit dependencies for vulnerabilities
-- **Test Matrix**: Run tests across OS/Node versions
-- **Build Test**: Validate extension builds
-- **Performance Test**: Analyze execution performance
-- **Quality Gates**: Enforce coverage and pass rates
+Both call `.github/workflows/chrome-gate.yml`:
 
-#### 2. Quality Gates (`quality-gates.yml`)
-**Triggers**: PR/Push + Daily at 6 AM UTC
+- Align `package.json`, `package-lock.json`, `src/manifest.json`, and `src/background/core/service-worker-config.js`
+- `npm run health-check`
+- `npm run build` (`scripts/deploy-chrome.js --no-launch`)
+- Upload `dist/markdownload-chrome-<version>.zip`
 
-**Assessments**:
-- Overall quality score (weighted: 40% pass rate, 35% coverage, 25% performance)
-- Quality grades: A+ (90+), A (80+), B (70+), C (60+), F (<60)
-- Automated PR comments with detailed reports
+The historical Jest suite is not this gate. Run it locally with `npm test` or `npm run test:ci`.
 
-#### 3. Focused Testing (`test-focused.yml`)
+#### 2. Focused Testing (`test-focused.yml`)
 **Triggers**: Manual dispatch
 
-**Features**:
-- Run specific test patterns
-- Custom coverage thresholds
-- Configurable worker counts
-- Performance analysis
+Runs the Jest suite for a chosen test pattern. A failure here is a Jest failure, not a Chrome package failure.
 
-#### 4. Release Pipeline (`release.yml`)
-**Triggers**: Version tags or manual dispatch
+#### 3. Release Pipeline (`release.yml`)
+**Triggers**: Tag `v*` or manual dispatch
 
-**Process**:
-- Validate release readiness
-- Build artifacts for all browsers
-- Create GitHub releases
-- Prepare store submissions
-- Post-release tasks
+- Same version, health, and Chrome build checks as CI
+- Publishes `dist/markdownload-chrome-<version>.zip` on the GitHub Release for that tag
+
+Firefox and Safari packages are not produced by this pipeline.
 
 ### Branch Protection
 
@@ -234,9 +220,8 @@ This starts Jest with Node.js debugger. Set breakpoints in your IDE.
 ### Build Process
 
 ```bash
-cd src
-npm run build                    # Build extension
-npm run start:firefoxdeveloper   # Test in Firefox
+npm run build                    # dist/chrome and the versioned zip
+npm run deploy:chrome            # build, then load in Chrome for Testing
 ```
 
 ### Testing Built Extension
@@ -246,12 +231,9 @@ The CI pipeline automatically validates built extensions:
 - Package creation
 - File integrity checks
 
-### Browser-Specific Builds
+### Browser target
 
-Different browsers may require slight modifications:
-- **Chrome**: Standard Web Extensions API
-- **Firefox**: Some API differences (handled by polyfill)
-- **Safari**: Additional configuration via Xcode project
+4.1.0's release artifact is the Chrome MV3 package in `dist/chrome`. Load that directory. Do not load a `web-ext` directory; this tree does not build one.
 
 ## Contributing Workflow
 
@@ -307,7 +289,7 @@ PRs automatically receive:
 ### Local Development Issues
 
 1. **Tests Not Running**
-   - Check Node.js version (requires 16+)
+   - Check Node.js version (CI uses Node 20)
    - Clear Jest cache: `npx jest --clearCache`
    - Reinstall dependencies: `npm ci`
 
@@ -317,9 +299,9 @@ PRs automatically receive:
    - Verify exclusion rules
 
 3. **Extension Build Failures**
-   - Check manifest.json validity
-   - Ensure all dependencies installed in `src/`
-   - Verify web-ext configuration
+   - Check `src/manifest.json` is valid JSON
+   - Run `npm run build` from the repository root
+   - A version mismatch between package, lockfile, manifest, and `service-worker-config.js` fails the build on purpose
 
 ## Architecture Decisions
 
@@ -332,10 +314,10 @@ PRs automatically receive:
 
 ### CI/CD Design
 
-1. **Matrix Strategy**: Multiple OS/Node version testing
-2. **Quality Gates**: Automated quality enforcement
-3. **Artifact Management**: Structured build and release artifacts
-4. **Security Integration**: Automated vulnerability scanning
+1. **Chrome package gate**: version alignment, health check, and `npm run build` on Node 20
+2. **Artifact**: `dist/markdownload-chrome-<version>.zip` uploaded by CI and attached to the GitHub Release
+3. **Browser E2E**: `npm run e2e:req` on a machine with Chrome for Testing; not part of the GitHub workflow because it needs a browser
+4. **Jest**: still available locally; not required for the 4.1.0 GitHub checks
 
 ### Monitoring Strategy
 

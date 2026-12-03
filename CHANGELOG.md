@@ -11,8 +11,9 @@
   - 虚拟滚动图片等待解码与按图片完整度升级缓存，避免预渲染占位图锁死。
   - 完整支持 `<picture>/<source>`、`srcset`/`data-srcset`、`data-runner-src` 等懒加载属性、空 SVG / 1×1 GIF 占位图剔除，以及内容型 `<svg>`（含 CSS `var(--...)` 解析内联）与 `<canvas>` 图表独立文件导出。
   - 修复同毫秒多图与含 `.` 标题导致的图片目录/文件名截断 Bug，并在图片下载失败时显式上报错误状态。
-- **文件名与 UI 治理**：清洗 `\p{Cf}` 零宽/格式水印字符避免 Chrome `Invalid filename` 拒绝；Popup 版本号动态与 `manifest.json` 同步。
-- **需求驱动真实浏览器 E2E 与发布构建治理**：建立 `specs/requirements.json`（61 条需求）+ `e2e/` 79 条真实 Chrome 验收体系（覆盖文章、文档、多图落盘、跨源 iframe、选项与韧性）；清理废弃实验弹窗与构建残留，`npm run build` 统一输出纯净 `dist/chrome/` 与 `dist/markdownload-chrome-4.1.0.zip`。
+- **文件名与 UI 治理**：清洗 `\p{Cf}` 零宽/格式水印字符避免 Chrome `Invalid filename` 拒绝；Popup 版本号由已加载扩展的 `manifest.json` 写入，页面里不再放写死的版本字符串。
+- **需求驱动真实浏览器 E2E 与发布构建治理**：建立 `specs/requirements.json`（62 条需求）+ `e2e/` 80 条真实 Chrome 验收（覆盖文章、文档、多图落盘、跨源 iframe、选项、韧性，以及 Popup 版本与 manifest 同步）。`E2E-ENTRY-01` 只接受真实 action popup；没有前台焦点时记为环境限制，不降级成后台标签页通过。内容用例显式打开后台标签页。
+- **发布收口**：GitHub Actions 的 CI、Quality Gates 与 Release 改为根目录 `npm ci` + `npm run build`，校验版本对齐并上传 `dist/markdownload-chrome-<version>.zip`。不再调用已不存在的 `src/package.json` 或 `src/web-ext-artifacts/`。Chrome 正式包改为运行时文件白名单，旧 Service Worker、实验 popup 和仅供单测引用的模块留在 `src/`。
 
 ## 4.0.0 (2024-12-28)
 ### 🎉 Major Version Release

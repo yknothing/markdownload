@@ -1,6 +1,6 @@
 # Chrome 部署与 E2E 验收
 
-`scripts/` 下的两个脚本负责把 MarkDownload 打包成可加载的 Chrome 扩展、自动装载，并在**真实浏览器**里跑一遍端到端验收（不是 jsdom mock）。
+根目录的 `npm run build` / `npm run deploy:chrome` 把 MarkDownload 打成可加载的 Chrome 扩展。发布门禁用 `npm run e2e:req`（与 `npm run e2e:all` 是同一条命令），在真实 Chrome 里按 `specs/requirements.json` 验收，不是 jsdom mock。
 
 ## 一条命令
 
@@ -26,8 +26,8 @@ npm run deploy:chrome:only     # 只打包，不启动浏览器
 npm run deploy:chrome:headed   # 有界面启动并保持打开
 ```
 
-1. 预检 `src/manifest.json` 是否合法、manifest 引用的入口文件（SW / popup / options / icons）是否都在；
-2. 把 `src/` 复制成可直接「加载已解压的扩展程序」的目录 `dist/chrome/`，再压成 `dist/markdownload-chrome-<version>.zip`；
+1. 预检 `src/manifest.json` 是否合法、manifest 引用的入口文件是否都在，并核对 package、lockfile、manifest、`service-worker-config.js` 版本一致；
+2. 按运行时白名单复制到 `dist/chrome/`（不含旧 Service Worker、实验 popup、单测模块和 Markdown），再压成 `dist/markdownload-chrome-<version>.zip`；
 3. 用 Chrome for Testing + 独立 profile `dist/.chrome-profile` 装进去，校验 Service Worker 注册、`__MD_SW_ROLE === 'production'`、options 页能打开，输出扩展 ID 到 `dist/deploy-report.json`。
 
 在自己日常 Chrome 里长期用：`chrome://extensions` → 打开「开发者模式」→「加载已解压的扩展程序」→ 选 `dist/chrome`。
@@ -44,7 +44,7 @@ npm run e2e:chrome:headed    # 有界面
 1. 起本地测试站，提供一篇带标题 / 段落 / 代码块 / 表格 / 列表 / 引用 / 链接 / 行内代码的文章；
 2. 装载扩展，校验 Service Worker 与运行时角色；
 3. 打开文章页；
-4. 触发扩展 popup（优先 `chrome.action.openPopup()`，失败回退后台标签页方式）；
+4. 显式用后台标签页打开 popup 文档（不把这次打开记成图标点击；图标路径见下面的 `E2E-ENTRY-01`）；
 5. 等 popup 自动完成转换，校验预览 Markdown 的九项结构；
 6. 点「下载文件」，用 `chrome.downloads.search()` 取真实落盘路径，读文件比对内容、文件名、非空；
 7. 打开 options 页，校验能渲染设置项、无未捕获异常；
@@ -66,13 +66,13 @@ npm run e2e:chrome:headed    # 有界面
 所以默认用 **Chrome for Testing**（Google 官方为自动化保留的构建，`--load-extension` 正常工作）：
 
 ```bash
-npm run install:browser     # 下载到 ~/.workbuddy-ai/binaries/chrome-for-testing/
+npm run install:browser
 ```
 
 脚本的解析顺序（`scripts/lib/chrome-runner.js`）：
 
-1. 环境变量 `MD_E2E_CHROME`（可执行文件绝对路径）
-2. `~/.workbuddy-ai/binaries/chrome-for-testing/chrome-mac-arm64/...`（`npm run install:browser` 装的位置）
+1. 环境变量 `MD_E2E_CHROME`（Chrome for Testing 可执行文件）
+2. `npm run install:browser` 装好的 Chrome for Testing
 3. Playwright 自带 Chromium（如果执行过 `npx playwright install chromium`）
 4. 兜底：本机正式版 Chrome（会打印警告，扩展大概率加载不上）
 
@@ -94,7 +94,7 @@ MD_E2E_EXT_DIR=/path/to/other-ext npm run e2e:chrome   # 指定另一份扩展�
 ```
 
 **第三个坑：profile 会缓存扩展的权限集合。**
-`manifest.json` 新增权限（例如 `offscreen`）后，复用旧 profile 启动时新权限不生效，扩展会静默走旧代码路径——表现为「改了没效果」。所以 `deploy-chrome.js` 每次部署前会清掉 `dist/.chrome-profile`，`e2e-chrome.js` 每次用全新的临时 profile。手工在 Chrome 里装 `src/` 时同理：改完 `manifest.json` 必须在 `chrome://extensions` 点一次「重新加载」。
+`manifest.json` 新增权限（例如 `offscreen`）后，复用旧 profile 启动时新权限不生效，扩展会静默走旧代码路径——表现为「改了没效果」。所以 `deploy-chrome.js` 每次部署前会清掉 `dist/.chrome-profile`，`e2e-chrome.js` 每次用全新的临时 profile。手工加载时选 `dist/chrome`：改完 `manifest.json` 必须在 `chrome://extensions` 点一次「重新加载」。
 
 ## 依赖
 
@@ -119,10 +119,12 @@ npm install --save-dev playwright --cache /tmp/md-npm-cache
 
 | 命令 | 覆盖 |
 |---|---|
-| `npm run e2e:chrome` | 文章页全链路（35 项）：SW 注册 → popup 转换 → 16 项 Markdown 结构 → 真实落盘比对 → options 页 |
-| `npm run e2e:docs` | 虚拟滚动文档（11 项）：30 块只挂 5 块的页面，验证滚动合并后全量抓到 |
-| `npm run e2e:adversarial` | 对抗性（26 项）：下面 7 个 fixture |
-| `npm run e2e:all` | 上面三套连跑 |
+| `npm run e2e:req` / `npm run e2e:all` | 发布门禁。按 `specs/requirements.json` 跑 `e2e/run.js`：文章、文档、多图、跨源 iframe、选项、韧性、Popup 版本与 manifest 同步 |
+| `npm run e2e:chrome` | 补充探针：文章页转换和落盘。popup 用后台标签页打开，不代替 `E2E-ENTRY-01` |
+| `npm run e2e:docs` | 补充探针：虚拟滚动文档。`--negative` 必须失败 |
+| `npm run e2e:adversarial` | 补充探针：下面的对抗性 fixture。`--negative` 必须失败 |
+
+`E2E-ENTRY-01` 只接受真实 action popup。没有前台窗口时，运行器把这条记为环境限制并写进 `reports/`，不会改开后台标签页再算通过。其余回归用例仍必须通过。Popup 版本断言读的是已加载扩展的 `manifest.version`，不把版本号写死在用例里。
 
 每个 `--negative` 变体把抓取降级成修复前的静态 `outerHTML`，**必须失败**，
 否则说明测试没测到东西。当前负向对照结果：文档截断 23/26 项失败（虚拟滚动与 Shadow DOM 两类缺陷复现）。

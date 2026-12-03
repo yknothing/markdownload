@@ -7,7 +7,27 @@ This is an extension to clip websites and download them into a readable markdown
 To use this add-on, simply click the add-on icon while you are browsing the page you want to save offline. A popup will show the rendered markdown so you can make minor edits or copy the text, or you can click the download button to download an .md file.  
 Selecting text will allow you to download just the selected text
 
-See the [Markdownload User Guide](https://github.com/deathau/markdownload/blob/master/user-guide.md#markdownload-user-guide) for more details on the functionality of this extension
+See the [Markdownload User Guide](user-guide.md) for more details on the functionality of this extension.
+
+## Chrome MV3 build (4.1.0)
+
+This tree ships a Chrome Manifest V3 build. The popup reads the current tab, `contentScript/capture.js` collects the page (including virtualized documents and cross-origin iframes), and an offscreen document turns that HTML into Markdown with Readability and Turndown.
+
+```bash
+npm install
+npm run build          # dist/chrome/ and dist/markdownload-chrome-<version>.zip
+npm run deploy:chrome  # pack, then load it in Chrome for Testing
+```
+
+Load the unpacked extension from `dist/chrome` (`chrome://extensions` → Developer mode → Load unpacked). The popup version is filled from `manifest.json` at runtime.
+
+Requirement-driven browser checks:
+
+```bash
+npm run e2e:req        # same entry as npm run e2e:all
+```
+
+Store listings linked below are the upstream extension and are not this repository's 4.1.0 package. Privacy details for the permissions in `src/manifest.json` are in [PRIVACY.md](PRIVACY.md). Build and E2E notes are in [docs/chrome-deploy-and-e2e.md](docs/chrome-deploy-and-e2e.md).
 
 # Installation
 The extension is available for [Firefox](https://addons.mozilla.org/en-GB/firefox/addon/markdownload/), [Google Chrome](https://chrome.google.com/webstore/detail/markdownload-markdown-web/pcmpcfapbekmbjjkdalcgopdkipoggdi), [Microsoft Edge](https://microsoftedge.microsoft.com/addons/detail/hajanaajapkhaabfcofdjgjnlgkdkknm) and [Safari](https://apple.co/3tcU0pD).
@@ -71,6 +91,13 @@ in my hat via the following:
 [![Paypal](https://img.shields.io/badge/paypal-deathau-yellow?style=social&logo=paypal)](https://paypal.me/deathau)
 
 # Version History
+## 4.1.0
+- Chrome MV3 package built from the repository root with `npm run build`
+- Offscreen DOM conversion and blob downloads for large pages and images
+- Virtualized documents, shadow DOM, and cross-origin iframe capture
+- Popup version is read from the loaded manifest
+- Requirement-driven Chrome E2E (`npm run e2e:req`)
+
 ## 3.4.0
 - Fixed extra spaces in titles which could cause issues (thanks @rickdoesdev !)
 - Fixed an issue with image paths in some circumstances (thanks @rickdoesdev !)
