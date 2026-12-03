@@ -47,7 +47,6 @@
     "probe:capture": "node scripts/probe-capture.js",
     "accept:chrome": "node scripts/deploy-chrome.js && node scripts/e2e-chrome.js",
     "install:browser": "node scripts/install-chrome-for-testing.js",
-    "start:dev": "cd src && npm run start:firefoxdeveloper",
     "lint": "echo 'ESLint configuration coming soon'",
     "quality:check": "npm run test:coverage && npm run lint",
     "precommit": "npm run test:quick && npm run lint",

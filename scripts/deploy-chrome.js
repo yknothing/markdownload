@@ -4,7 +4,7 @@
  *
  * 做三件事：
  *   1) 预检：manifest 合法性 + 关键入口文件是否存在
- *   2) 打包：把 src/ 复制成可 "加载已解压扩展" 的目录 dist/chrome/，并压成 dist/markdownload-chrome-<ver>.zip
+ *   2) 打包：按运行时白名单复制到 dist/chrome/，并压成 dist/markdownload-chrome-<ver>.zip
  *   3) 自动装载：用本机真实 Chrome + 独立 profile 把扩展装进去，校验 Service Worker 已注册，输出扩展 ID
  *
  * 用法：
@@ -22,25 +22,46 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const { assertAligned } = require('./lib/release-version');
+
 const ROOT = path.resolve(__dirname, '..');
 const SRC = path.join(ROOT, 'src');
 const DIST = path.join(ROOT, 'dist');
 const OUT = path.join(DIST, 'chrome');
 const PROFILE = path.join(DIST, '.chrome-profile');
 
+// 正式包只带运行时闭包。旧 Service Worker、实验 popup、单测模块留在 src/，
+// 测试仍从 src/ 引用，不进入 Chrome 包。
+const RUNTIME_FILES = [
+  'manifest.json',
+  'browser-polyfill.min.js',
+  'icons/favicon-16x16.png',
+  'icons/favicon-32x32.png',
+  'icons/favicon-48x48.png',
+  'icons/appicon-128x128.png',
+  'icons/favicon-192x192.png',
+  'icons/favicon-512x512.png',
+  'background/production-service-worker.js',
+  'background/polyfills/dom-polyfill.js',
+  'background/turndown.js',
+  'background/turndown-plugin-gfm.js',
+  'background/Readability.js',
+  'background/offscreen.html',
+  'background/offscreen.js',
+  'shared/context-menus.js',
+  'shared/default-options.js',
+  'popup/optimized-popup.html',
+  'popup/optimized-popup.js',
+  'options/options.css',
+  'options/options.html',
+  'options/options.js',
+  'contentScript/capture.js'
+];
+
 const argv = process.argv.slice(2);
 const NO_LAUNCH = argv.includes('--no-launch');
 const HEADED = argv.includes('--headed');
 const KEEP = argv.includes('--keep');
-
-// 打包时排除的东西（绝不把文档、测试桩、旧实验页打进生产包）
-const EXCLUDE_NAMES = new Set([
-  'node_modules', '.DS_Store', '.git', 'coverage', 'tests', '__tests__',
-  'test-service-worker.js',
-  'enhanced-popup.html', 'enhanced-popup.js',
-  'final-popup.html', 'final-popup.js'
-]);
-const EXCLUDE_EXT = new Set(['.log', '.test.js', '.spec.js', '.map', '.md']);
 
 function log(msg) { console.log(msg); }
 function ok(msg) { console.log('  ✅ ' + msg); }
@@ -74,6 +95,16 @@ function preflight() {
   const missing = required.filter((rel) => !fs.existsSync(path.join(SRC, rel)));
   if (missing.length) throw new Error('缺少 manifest 引用的文件:\n    - ' + missing.join('\n    - '));
 
+  const unpackaged = required.filter((rel) => !RUNTIME_FILES.includes(rel));
+  if (unpackaged.length) {
+    throw new Error('打包白名单未包含 manifest 引用:\n    - ' + unpackaged.join('\n    - '));
+  }
+
+  const version = assertAligned(ROOT);
+  if (manifest.version !== version) {
+    throw new Error(`manifest 版本 ${manifest.version} 与发布版本 ${version} 不一致`);
+  }
+
   ok(`manifest v${manifest.manifest_version} / ${manifest.name} ${manifest.version}`);
   ok(`入口文件齐全（${required.length} 个引用）`);
 
@@ -86,20 +117,14 @@ function preflight() {
 // ---------------------------------------------------------------------------
 // 2) 打包
 // ---------------------------------------------------------------------------
-function copyTree(from, to) {
-  fs.mkdirSync(to, { recursive: true });
-  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-    const srcPath = path.join(from, entry.name);
-    const dstPath = path.join(to, entry.name);
+function copyRuntimeFiles() {
+  const missing = RUNTIME_FILES.filter((rel) => !fs.existsSync(path.join(SRC, rel)));
+  if (missing.length) throw new Error('运行时文件缺失:\n    - ' + missing.join('\n    - '));
 
-    if (EXCLUDE_NAMES.has(entry.name)) continue;
-
-    if (entry.isDirectory()) {
-      copyTree(srcPath, dstPath);
-    } else if (entry.isFile()) {
-      if (EXCLUDE_EXT.has(path.extname(entry.name))) continue;
-      fs.copyFileSync(srcPath, dstPath);
-    }
+  for (const rel of RUNTIME_FILES) {
+    const dstPath = path.join(OUT, rel);
+    fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+    fs.copyFileSync(path.join(SRC, rel), dstPath);
   }
 }
 
@@ -132,7 +157,7 @@ function packageExtension(manifest) {
     fs.rmSync(OUT, { recursive: true, force: true });
   }
 
-  copyTree(SRC, OUT);
+  copyRuntimeFiles();
   const files = countFiles(OUT);
   ok(`已输出 ${path.relative(ROOT, OUT)}（${files} 个文件）`);
 
