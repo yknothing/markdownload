@@ -950,6 +950,72 @@ const PNG_24X24 = Buffer.from(
   'base64'
 );
 
+// MkDocs Material：pre 的第一个孩子不是 code，行号是空锚点；
+// 文章内部的 aside 是相关代码卡片，不是侧栏。隐藏帧带 aria-hidden。
+const DOC_LINED_CODE = `<!DOCTYPE html><html><head><title>行号代码与相关项目</title></head><body>
+<nav>站点导航 §NAV§</nav>
+<aside class="sidebar">侧栏广告 §SIDEBAR§</aside>
+<main><article>
+<h1>行号代码与相关项目</h1>
+<p>§PROSE§ 这段正文必须保留，用来对照字数。</p>
+<div class="dev-note-share" aria-label="Share this note"><a class="dev-note-share__link" href="https://example.com/share"><svg viewBox="0 0 10 10"></svg></a></div>
+<div class="language-python highlight"><pre id="__code_0"><span></span><nav class="md-code__nav"><button type="button">复制</button></nav><code class="md-code__content"><span><a href="#__codelineno-0-1"></a>def keep_me():</span>
+<span><a href="#__codelineno-0-2"></a>    return "line-two"</span></code></pre></div>
+<aside class="dev-note-project" aria-label="Related code">
+<h2>Related code</h2>
+<p>Object Oriented Agents</p>
+<p>NVIDIA-NeMo/labs-OO-Agents</p>
+<a href="https://github.com/NVIDIA-NeMo/labs-OO-Agents">View on GitHub</a>
+</aside>
+<div class="dev-note-player__stage">
+<img src="/img/figure-1.png" alt="可见的示意帧" width="760" height="271">
+<img src="/img/frame_00.png" alt="" aria-hidden="true" width="760" height="271">
+<img src="/img/frame_01.png" alt="" aria-hidden="true" width="760" height="271">
+</div>
+</article></main>
+<footer>页脚 §FOOTER§</footer>
+</body></html>`;
+
+// 语言不在 code 上、行号单独成列、pre 里没有 code。这些都不是 MkDocs 那一种形状。
+const DOC_CODE_SHAPES = `<!DOCTYPE html><html><head><title>代码块的几种写法</title></head><body>
+<article>
+<h1>代码块的几种写法</h1>
+<div class="language-ruby highlighter-rouge"><div class="highlight"><pre class="highlight"><code>puts "ruby-keep"</code></pre></div></div>
+<div class="highlight"><table class="highlighttable"><tr>
+<td class="linenos"><div class="linenodiv"><pre>1
+2</pre></div></td>
+<td class="code"><div class="highlight"><pre><span></span><code class="language-python">def from_table():
+    return "cell"</code></pre></div></td>
+</tr></table></div>
+<div class="highlight highlight-source-python"><pre><span class="pl-c"># note</span>
+<span class="pl-k">def</span> keep_src():
+    return 1</pre></div>
+<pre><code class="language-js"><a href="https://example.com/post#__codelineno-9-1"></a>const abs = 1;</code></pre>
+</article></body></html>`;
+
+// 文章内部的目录和侧栏要删，但不能因此报漏抓。透明帧没有 aria-hidden，只靠 opacity。
+const DOC_CHROME_MEASURE = `<!DOCTYPE html><html><head><title>目录不应当算漏抓</title></head><body>
+<article>
+<h1>目录不应当算漏抓</h1>
+<nav>${'目录项甲乙丙丁'.repeat(200)}</nav>
+<p>§BODY§ ${'正文句子用于对照字数。'.repeat(30)}</p>
+<aside class="sidebar">侧栏 §SIDE§</aside>
+<aside class="dev-note-project"><p>卡片内容保留下来给读者看完整说明</p><a href="https://example.com/card">打开卡片</a></aside>
+<div class="stage">
+<img src="/img/poster.png" alt="海报帧" width="400" height="200" style="opacity:1">
+<img src="/img/ghost-frame.png" alt="" width="400" height="200" style="opacity:0">
+</div>
+</article></body></html>`;
+
+// 短正文加超长地址。旧口径会把地址长度显示成「抓到的字」。
+const DOC_PROSE_COUNT = `<!DOCTYPE html><html><head><title>字数口径</title></head><body>
+<article>
+<h1>字数口径</h1>
+<p>§STATS§ 短句。</p>
+<img alt="图" src="/img/${'a'.repeat(900)}.png" width="320" height="180">
+<a href="https://example.com/${'b'.repeat(400)}">链</a>
+</article></body></html>`;
+
 const SITES = {
   '/article': { html: NEWS_ARTICLE, title: '芯片设计的下一站 - 示例科技媒体' },
   '/doc-virtualized': { html: docVirtualized(30), title: '虚拟滚动文档 - 云文档' },
@@ -980,7 +1046,11 @@ const SITES = {
   '/csp': { html: CSP_STRICT, title: 'CSP 严格站点' },
   '/path-traversal': { html: PATH_TRAVERSAL, title: '../../evil' },
   '/long-title': { html: LONG_TITLE, title: LONG_TITLE_TEXT },
-  '/doc-400': { html: docLong(400), title: '静态长文档 - 云文档' }
+  '/doc-400': { html: docLong(400), title: '静态长文档 - 云文档' },
+  '/doc-lined-code': { html: DOC_LINED_CODE, title: '行号代码与相关项目' },
+  '/doc-code-shapes': { html: DOC_CODE_SHAPES, title: '代码块的几种写法' },
+  '/doc-chrome-measure': { html: DOC_CHROME_MEASURE, title: '目录不应当算漏抓' },
+  '/doc-prose-count': { html: DOC_PROSE_COUNT, title: '字数口径' }
 };
 
 function startServer() {

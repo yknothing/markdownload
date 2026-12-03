@@ -12,10 +12,14 @@
  *   node e2e/run.js --headed         # 有界面
  *   node e2e/run.js --only=CAP       # 只跑匹配的用例
  *   node e2e/run.js --list           # 只列用例，不启动浏览器
+ *
+ * 开浏览器之前会先按当前 src 打包 dist/chrome。
+ * 否则用例跑的是上一次构建，源码改了测试也能绿。
  */
 
 const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const REQ_FILE = path.join(ROOT, 'specs', 'requirements.json');
@@ -113,6 +117,15 @@ async function main() {
       log(`${c.id.padEnd(22)} ${(req ? trackOf(req) : '?').padEnd(11)} ${c.req.padEnd(16)} ${c.title}`);
     }
     log(`\n共 ${selected.length} 条用例 / 需求目录 ${byId.size} 条`);
+    return;
+  }
+
+  const built = spawnSync(process.execPath, [path.join(ROOT, 'scripts/deploy-chrome.js'), '--no-launch'], {
+    cwd: ROOT,
+    stdio: 'inherit'
+  });
+  if (built.status !== 0) {
+    process.exitCode = built.status || 1;
     return;
   }
 

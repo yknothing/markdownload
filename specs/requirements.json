@@ -184,8 +184,8 @@
       "domain": "CONV",
       "priority": "P0",
       "status": "implemented",
-      "statement": "代码块必须转为围栏代码块并保留语言标记。",
-      "acceptance": "输出存在带语言标记的围栏代码块（标记与页面声明的语言一致，js/javascript 视为同一语言），且代码内容完整。",
+      "statement": "代码块必须转为围栏代码块并保留语言标记。语言类名写在 code、pre 或包裹它们的容器上都算。行号列和空的行号锚点不是代码。",
+      "acceptance": "输出存在带该语言的围栏，代码内容完整。行号列不会再变成一段代码。空的 #__codelineno 锚点不出现。",
       "source": "offscreen.js:286"
     },
     {
@@ -412,11 +412,10 @@
       "id": "REQ-OPT-004",
       "domain": "OPT",
       "priority": "P2",
-      "status": "gap",
+      "status": "implemented",
       "statement": "codeBlockStyle=indented 时代码块转为 4 空格缩进。",
       "acceptance": "输出无围栏，代码行以 4 空格开头。",
-      "source": "options.html:222",
-      "notes": "自定义 fencedCode 规则无条件输出围栏，覆盖了 indented 配置。"
+      "source": "offscreen.js markdownloadFencedCode"
     },
     {
       "id": "REQ-OPT-005",
@@ -585,6 +584,15 @@
       "status": "implemented",
       "statement": "Popup 上显示的版本号必须来自已加载扩展的 manifest，不能靠写死的字符串。",
       "acceptance": "popup 版本文本等于 v 加 manifest.version，且与打包进去的 manifest 一致。",
+      "source": "src/popup/optimized-popup.js"
+    },
+    {
+      "id": "REQ-NFR-009",
+      "domain": "NFR",
+      "priority": "P1",
+      "status": "implemented",
+      "statement": "预览上的正文字数只计读者能读到的正文，不把链接和图片地址算进去。诊断栏不把字数和整页文字的比值当成抓取成功。删掉文章里的导航时，也不报漏抓。",
+      "acceptance": "短正文配超长图片地址时，显示的字数接近正文而不是地址长度，且不出现百分比或「抓到 / 页面」。文章内的长目录被去掉时，诊断栏不出现「可能漏抓」。",
       "source": "src/popup/optimized-popup.js"
     }
   ]

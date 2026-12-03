@@ -10,6 +10,12 @@ const harness = require('../harness');
 
 const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 
+/** 预览标题上的「正文 N 字」。匹配不到说明口径又变了。 */
+function shownProseChars(label) {
+  const matched = String(label || '').match(/正文\s+(\d+)\s+字/);
+  return matched ? Number(matched[1]) : null;
+}
+
 /** 统计某个标记在文本中出现的次数 */
 function count(text, marker) {
   return (text.split(marker).length - 1);
@@ -929,6 +935,102 @@ module.exports = [
         ctx.assert(names.some((n) => /\.svg$/i.test(n)), `子 frame 内的 SVG 图表未落盘：${names.join(', ')}`);
       } finally {
         await r.cleanup();
+      }
+    }
+  },
+
+  {
+    id: 'E2E-DOC-32',
+    req: 'REQ-CONV-006',
+    title: '行号锚点的代码块转成围栏，文章内相关代码卡片保留，隐藏帧不进入正文',
+    async run(ctx) {
+      const r = await ctx.convert('/doc-lined-code');
+      try {
+        ctx.assert(/```python\n[\s\S]*def keep_me\(\):[\s\S]*return "line-two"[\s\S]*```/.test(r.markdown), '行号代码没有变成围栏代码块');
+        ctx.assert(!r.markdown.includes('__codelineno'), '行号锚点泄漏进 Markdown');
+        ctx.assert(!r.markdown.includes('[]('), '空链接泄漏进 Markdown');
+        ctx.assert(r.markdown.includes('Object Oriented Agents'), '文章内的相关代码卡片被删掉');
+        ctx.assert(r.markdown.includes('https://github.com/NVIDIA-NeMo/labs-OO-Agents'), '相关代码卡片的链接丢失');
+        ctx.assert(r.markdown.includes('可见的示意帧'), '可见的示意帧丢失');
+        ctx.assert(!r.markdown.includes('frame_00') && !r.markdown.includes('frame_01'), '隐藏动画帧被写进 Markdown');
+        ctx.assert(!r.markdown.includes('§NAV§') && !r.markdown.includes('§FOOTER§') && !r.markdown.includes('§SIDEBAR§'), '导航、页脚或侧栏泄漏');
+        const stats = (await r.popup.locator('[data-testid="capture-stats"]').textContent()) || '';
+        ctx.assert(!stats.includes('抓到'), `仍在用「抓到 / 页面」口径：${stats}`);
+        ctx.assert(!/\d+%/.test(stats), `内容完整时仍把百分比当结果展示：${stats}`);
+      } finally {
+        await r.cleanup();
+      }
+    }
+  },
+
+  {
+    id: 'E2E-DOC-33',
+    req: 'REQ-CONV-006',
+    title: '语言写在外层、行号单独成列、pre 里没有 code 时，仍然各成一段围栏',
+    async run(ctx) {
+      const r = await ctx.convert('/doc-code-shapes');
+      try {
+        ctx.assert(/```ruby\n[\s\S]*puts "ruby-keep"[\s\S]*```/.test(r.markdown), '包裹层上的 ruby 语言标记丢失');
+        ctx.assert(/```python\n[\s\S]*def from_table\(\):[\s\S]*return "cell"[\s\S]*```/.test(r.markdown), '表格里的代码没有变成围栏');
+        ctx.assert(/```python\n[\s\S]*def keep_src\(\):[\s\S]*return 1[\s\S]*```/.test(r.markdown), '没有 code 子节点的 pre 没有变成围栏');
+        ctx.assert(/```js\n[\s\S]*const abs = 1;[\s\S]*```/.test(r.markdown), '绝对地址的行号锚点把代码拆碎了');
+        ctx.assert(!r.markdown.includes('__codelineno'), '行号锚点泄漏');
+        ctx.assertEqual((r.markdown.match(/```/g) || []).length, 8, '行号列被当成了额外的代码块，或有代码块没有收成围栏');
+      } finally {
+        await r.cleanup();
+      }
+    }
+  },
+
+  {
+    id: 'E2E-DOC-34',
+    req: 'REQ-CAP-002',
+    title: '文章内的目录和侧栏删掉，相关卡片和可见图留下，透明帧不进入正文',
+    async run(ctx) {
+      const r = await ctx.convert('/doc-chrome-measure');
+      try {
+        ctx.assert(r.markdown.includes('§BODY§'), '正文丢失');
+        ctx.assert(r.markdown.includes('正文句子用于对照字数。'), '对照正文丢失');
+        ctx.assert(!r.markdown.includes('目录项甲乙丙丁'), '文章内的目录泄漏');
+        ctx.assert(!r.markdown.includes('§SIDE§'), '文章内的侧栏泄漏');
+        ctx.assert(r.markdown.includes('卡片内容保留下来给读者看完整说明'), '文章内的相关卡片被删掉');
+        ctx.assert(r.markdown.includes('https://example.com/card'), '相关卡片的链接丢失');
+        ctx.assert(r.markdown.includes('海报帧'), '可见图丢失');
+        ctx.assert(!r.markdown.includes('ghost-frame'), '只有 opacity:0、没有 aria-hidden 的帧被写进正文');
+      } finally {
+        await r.cleanup();
+      }
+    }
+  },
+
+  {
+    id: 'E2E-DOC-35',
+    req: 'REQ-NFR-009',
+    title: '正文字数不计入地址；删掉长目录时不把百分比当成漏抓',
+    async run(ctx) {
+      const counted = await ctx.convert('/doc-prose-count');
+      try {
+        const words = await counted.popup.locator('[data-testid="word-count"]').innerText();
+        const shown = shownProseChars(words);
+        ctx.assert(shown !== null && shown > 8, `字数口径不是「正文 N 字」，或数字空了：${words}`);
+        ctx.assert(counted.markdown.includes('§STATS§'), '短正文丢失');
+        ctx.assert(counted.markdown.includes('a'.repeat(200)), '超长图片地址没有进入文件，这页测不到字数口径');
+        ctx.assert(shown < 80, `正文字数把地址算进去了：${shown}，文件长度 ${counted.markdown.length}`);
+        ctx.assert(counted.markdown.length > 1000, `文件不够长，无法证明字数和地址分开：${counted.markdown.length}`);
+        const stats = (await counted.popup.locator('[data-testid="capture-stats"]').textContent()) || '';
+        ctx.assert(!stats.includes('抓到') && !/\d+%/.test(stats), `健康短文仍展示覆盖率：${stats}`);
+      } finally {
+        await counted.cleanup();
+      }
+
+      const chrome = await ctx.convert('/doc-chrome-measure');
+      try {
+        ctx.assert(!chrome.markdown.includes('目录项甲乙丙丁'), '目录没有删掉，这条用例测不到「删目录却报漏抓」');
+        const stats = (await chrome.popup.locator('[data-testid="capture-stats"]').textContent()) || '';
+        ctx.assert(!stats.includes('可能漏抓'), `删掉文章内目录后仍报漏抓：${stats}`);
+        ctx.assert(!/\d+%/.test(stats), `删掉目录后仍用百分比表示结果：${stats}`);
+      } finally {
+        await chrome.cleanup();
       }
     }
   }
