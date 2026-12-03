@@ -3,7 +3,8 @@
  * MarkDownload - Chrome 真实浏览器 E2E 验收
  *
  * 不是 jsdom 里跑 mock，而是真的把扩展装进本机 Chrome，走一遍用户真实路径：
- *   打开文章页 → 触发扩展 popup → 自动提取转换 → 预览 Markdown → 点"下载文件" → 落盘 .md → 校验内容
+ *   打开文章页 → 以后台标签页打开 popup 文档 → 自动提取转换 → 预览 Markdown → 点"下载文件" → 落盘 .md → 校验内容
+ *   真实图标 popup 不在本脚本里验，见 `npm run e2e:req` 的 E2E-ENTRY-01。
  *
  * 依赖：playwright-core（用本机已安装的 Google Chrome，不下载浏览器）
  * 用法：
@@ -215,37 +216,18 @@ async function main() {
     await article.bringToFront();
     record('文章页加载成功', (await article.title()) === ARTICLE_TITLE, await article.title());
 
-    // ---- 3. 打开扩展 popup（真实 action popup 优先）----
-    console.log('\n[3] 触发扩展 popup');
+    // ---- 3. 打开 popup 文档（后台标签页）----
+    // 真实图标点击由 e2e/run.js 的 E2E-ENTRY-01 覆盖。
+    // 本脚本只验文章转换与落盘，并且明确使用后台标签页，失败不会改记成通过。
+    console.log('\n[3] 打开 popup 文档（后台标签页，不冒充图标点击）');
     let popup = null;
-    let popupOpenMode = '';
-
-    // 方式 A：chrome.action.openPopup()（Chrome 127+，最接近真实点击图标）
-    try {
-      const opened = context.waitForEvent('page', { timeout: 8000 });
-      await sw.evaluate(() => {
-        if (!chrome.action || typeof chrome.action.openPopup !== 'function') {
-          throw new Error('chrome.action.openPopup 不可用');
-        }
-        return chrome.action.openPopup();
-      });
-      const p = await opened;
-      popup = p;
-      popupOpenMode = 'chrome.action.openPopup()';
-    } catch (e) {
-      console.log('  · openPopup 不可用，回退到后台标签页方式: ' + e.message.split('\n')[0]);
-    }
-
-    // 方式 B：后台标签页打开 popup 页（保持文章页为 active tab，popup 内的 tabs.query 仍指向文章页）
-    if (!popup) {
-      const popupUrl = `chrome-extension://${extId}/popup/optimized-popup.html`;
-      const opened = context.waitForEvent('page', { timeout: 8000 }).catch(() => null);
-      await sw.evaluate(async (url) => {
-        await chrome.tabs.create({ url, active: false });
-      }, popupUrl);
-      popup = (await opened) || context.pages().find((p) => p.url() === popupUrl) || null;
-      popupOpenMode = 'chrome.tabs.create(active:false)';
-    }
+    const popupOpenMode = 'chrome.tabs.create(active:false)';
+    const popupUrl = `chrome-extension://${extId}/popup/optimized-popup.html`;
+    const opened = context.waitForEvent('page', { timeout: 8000 }).catch(() => null);
+    await sw.evaluate(async (url) => {
+      await chrome.tabs.create({ url, active: false });
+    }, popupUrl);
+    popup = (await opened) || context.pages().find((p) => p.url() === popupUrl) || null;
 
     record('popup 页面已打开', !!popup, popup ? `${popupOpenMode} → ${popup.url()}` : '打开失败');
     if (!popup) throw new Error('无法打开扩展 popup');

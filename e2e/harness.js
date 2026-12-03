@@ -126,13 +126,13 @@ async function openPopupTab(session, { timeout = 10000 } = {}) {
   return page;
 }
 
-/** 默认入口：优先真实 popup，失败才降级（并把降级事实记录到 page.__surface） */
+/**
+ * 内容用例打开 popup 文档。
+ * 显式使用后台标签页，不尝试 action popup，失败也不换一条路径再记为通过。
+ * 真实图标入口只由 openActionPopup 覆盖。
+ */
 async function openPopup(session) {
-  try {
-    return await openActionPopup(session);
-  } catch (_) {
-    return await openPopupTab(session);
-  }
+  return openPopupTab(session);
 }
 
 // ---------------------------------------------------------------------------

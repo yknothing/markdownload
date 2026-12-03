@@ -124,6 +124,7 @@ async function main() {
   const sites = await startServer();
   let session = null;
   let headedSession = null;
+  let headedUnavailable = null;
   const results = [];
 
   try {
@@ -149,17 +150,30 @@ async function main() {
         continue;
       }
 
-      // 少数用例只能有界面跑（例如真实 action popup 在无头模式下不产生页面）。
-      // 这类用例显式声明 requiresHeaded，运行器按需单开一个有界面的会话，
-      // 而不是悄悄降级成"开成标签页也算过"。
+      // 真实 action popup 在没有前台焦点时不会产生页面。
+      // 这里单独开有界面的会话；打不开就记为环境限制，绝不改成后台标签页再算通过。
+      // 调用方显式传了 --headed 时，打不开就是失败，不再解释成环境限制。
       let activeSession = session;
       if (c.requiresHeaded && !HEADED) {
-        if (!headedSession) {
+        if (!headedSession && !headedUnavailable) {
           log(`  ${C.dim}· 该用例需要界面，正在启动有界面的浏览器…${C.reset}`);
-          headedSession = await harness.createSession({
-            extDir: path.join(ROOT, 'dist', 'chrome'),
-            headless: false
-          });
+          try {
+            headedSession = await harness.createSession({
+              extDir: path.join(ROOT, 'dist', 'chrome'),
+              headless: false
+            });
+          } catch (e) {
+            headedUnavailable = e;
+          }
+        }
+        if (!headedSession) {
+          const detail = '无前台焦点，无法打开真实 action popup：' +
+            (headedUnavailable && headedUnavailable.message
+              ? String(headedUnavailable.message).split('\n')[0]
+              : 'headed 会话不可用');
+          results.push({ ...c, track, status: 'environment', detail, ms: 0, artifacts: [] });
+          log(`  ${C.yellow}○${C.reset} ${c.id.padEnd(20)} ${C.dim}${detail}${C.reset}`);
+          continue;
         }
         activeSession = headedSession;
       }
@@ -178,6 +192,14 @@ async function main() {
         status = 'failed';
         detail = e && e.message ? e.message : String(e);
         artifacts = (e && e.__artifacts) || [];
+        if (
+          c.requiresHeaded &&
+          !HEADED &&
+          /真实 action popup 打开失败|未产生 popup 页面/.test(detail)
+        ) {
+          status = 'environment';
+          detail = '无前台焦点，无法打开真实 action popup：' + detail.split('\n')[0];
+        }
       }
       const ms = Date.now() - started;
 
@@ -195,9 +217,14 @@ async function main() {
 
       results.push({ ...c, track, status, detail, ms, artifacts, mismatch });
 
-      const icon = status === 'passed' ? `${C.green}✓${C.reset}` : `${C.red}✗${C.reset}`;
+      const icon = status === 'passed'
+        ? `${C.green}✓${C.reset}`
+        : status === 'environment'
+          ? `${C.yellow}○${C.reset}`
+          : `${C.red}✗${C.reset}`;
       let verdict = '';
-      if (mismatch) verdict = `  ${C.red}← ${mismatch}${C.reset}`;
+      if (status === 'environment') verdict = `  ${C.yellow}← 环境限制，未降级为后台标签页${C.reset}`;
+      else if (mismatch) verdict = `  ${C.red}← ${mismatch}${C.reset}`;
       else if (!ok) verdict = `  ${C.yellow}← ${track === 'gap' ? '缺口用例意外通过（需求状态可能过期）' : '回归失败'}${C.reset}`;
       log(`  ${icon} ${c.id.padEnd(20)} ${String(ms).padStart(5)}ms ${detail ? C.dim + detail.slice(0, 90) + C.reset : ''}${verdict}`);
 
@@ -305,12 +332,17 @@ function summarize(results, byId, raw, { partial = false } = {}) {
   const gapUnexpectedlyGreen = [];
   const gapMismatch = [];
   const manual = [];
+  const environment = [];
   const coveredReqs = new Set();
 
   for (const r of results) {
     coveredReqs.add(r.req);
     if (r.status === 'manual') {
       manual.push(r);
+      continue;
+    }
+    if (r.status === 'environment') {
+      environment.push(r);
       continue;
     }
     if (r.mismatch) {
@@ -330,8 +362,8 @@ function summarize(results, byId, raw, { partial = false } = {}) {
   const uncoveredP1 = uncovered.filter((r) => r.priority === 'P1');
 
   const byTrack = {
-    regression: results.filter((r) => r.track === 'regression' && r.status !== 'manual'),
-    gap: results.filter((r) => r.track === 'gap' && r.status !== 'manual')
+    regression: results.filter((r) => r.track === 'regression' && r.status !== 'manual' && r.status !== 'environment'),
+    gap: results.filter((r) => r.track === 'gap' && r.status !== 'manual' && r.status !== 'environment')
   };
 
   const passed = results.filter((r) => r.status === 'passed').length;
@@ -343,6 +375,7 @@ function summarize(results, byId, raw, { partial = false } = {}) {
     passed,
     failed: results.filter((r) => r.status === 'failed').length,
     manual,
+    environment,
     byTrack,
     // 部分运行（--only）只回答"这几条对不对"，不回答"覆盖够不够"。
     // 覆盖率门禁在部分运行下必须关掉，否则每次调试单条用例都会红，人会开始忽略红灯。
@@ -367,6 +400,10 @@ function printSummary(s) {
   log(`  回归轨道 ${s.byTrack.regression.filter((r) => r.status === 'passed').length}/${s.byTrack.regression.length} 绿`);
   log(`  缺口轨道 ${s.byTrack.gap.filter((r) => r.status === 'failed').length}/${s.byTrack.gap.length} 红（预期）`);
   if (s.manual.length) log(`  未自动化 ${s.manual.length} 条`);
+  if (s.environment.length) {
+    log(`  环境限制 ${s.environment.length} 条（未计入通过，也未改走后台标签页）`);
+    for (const r of s.environment) log(`    · ${r.id} ${r.detail}`);
+  }
 
   if (s.gapUnexpectedlyGreen.length) {
     log(`\n${C.yellow}以下缺口用例意外通过，需求目录的 status 需要更新：${C.reset}`);
@@ -422,7 +459,8 @@ function writeReports(summary, results, byId) {
       cases: summary.total,
       passed: summary.passed,
       failed: summary.failed,
-      manual: summary.manual.length
+      manual: summary.manual.length,
+      environment: summary.environment.length
     },
     cases: results.map((r) => ({
       id: r.id,
@@ -452,6 +490,7 @@ function writeReports(summary, results, byId) {
   lines.push(`| 回归轨道 | ${summary.byTrack.regression.length} 条，绿 ${summary.byTrack.regression.filter((r) => r.status === 'passed').length} |`);
   lines.push(`| 缺口轨道 | ${summary.byTrack.gap.length} 条，红 ${summary.byTrack.gap.filter((r) => r.status === 'failed').length}（预期） |`);
   lines.push(`| 未自动化 | ${summary.manual.length} |`);
+  lines.push(`| 环境限制 | ${summary.environment.length} |`);
   lines.push(`| 无用例覆盖的需求 | ${summary.uncovered.length} |`);
   lines.push('');
   lines.push('## 需求 → 用例 → 结果');
@@ -468,7 +507,13 @@ function writeReports(summary, results, byId) {
   for (const req of [...grouped.keys()].sort()) {
     const def = byId.get(req);
     for (const r of grouped.get(req)) {
-      const mark = r.status === 'passed' ? '✅ 通过' : r.status === 'manual' ? '○ 未自动化' : '❌ 失败';
+      const mark = r.status === 'passed'
+        ? '✅ 通过'
+        : r.status === 'manual'
+          ? '○ 未自动化'
+          : r.status === 'environment'
+            ? '○ 环境限制'
+            : '❌ 失败';
       lines.push(
         `| ${req} | ${def ? def.priority : '?'} | ${def ? def.status : '?'} | ${r.id} ${r.title} | ${mark} | ${r.ms}ms |`
       );

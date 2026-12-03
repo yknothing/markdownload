@@ -84,6 +84,28 @@ module.exports = [
   },
 
   {
+    id: 'E2E-REL-01',
+    req: 'REQ-NFR-008',
+    title: 'Popup 版本号来自已加载扩展的 manifest',
+    async run(ctx) {
+      const manifestPath = path.resolve(__dirname, '../../dist/chrome/manifest.json');
+      const packed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).version;
+      const popup = await harness.openPopupTab(ctx.session);
+      await popup.waitForFunction(() => {
+        const el = document.getElementById('extension-version');
+        return !!(el && /^v\d+\.\d+\.\d+$/.test((el.textContent || '').trim()));
+      }, { timeout: 8000 });
+      const shown = (await popup.locator('#extension-version').innerText()).trim();
+      const runtime = await popup.evaluate(() => {
+        const manifest = chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest();
+        return manifest && manifest.version;
+      });
+      ctx.assertEqual(shown, `v${packed}`, 'popup 文本与打包 manifest 不一致');
+      ctx.assertEqual(runtime, packed, '运行时 manifest 与打包文件不一致');
+    }
+  },
+
+  {
     id: 'E2E-RES-05',
     req: 'REQ-NFR-004',
     title: '400 块文档的转换在时间预算内完成',

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-10-30",
+  "updatedAt": "2026-12-04",
   "statusLegend": {
     "implemented": "运行时已实现。重构必须原样保住，对应用例必须绿。",
     "partial": "部分实现或有条件可用。对应用例断言已成立的那部分，缺口写进 notes。",
@@ -577,6 +577,15 @@
       "statement": "文件名不得造成路径穿越，文件必须落在下载目录内。",
       "acceptance": "标题含 ../ 时文件仍落在下载目录。",
       "source": "production-service-worker.js:1446"
+    },
+    {
+      "id": "REQ-NFR-008",
+      "domain": "NFR",
+      "priority": "P0",
+      "status": "implemented",
+      "statement": "Popup 上显示的版本号必须来自已加载扩展的 manifest，不能靠写死的字符串。",
+      "acceptance": "popup 版本文本等于 v 加 manifest.version，且与打包进去的 manifest 一致。",
+      "source": "src/popup/optimized-popup.js"
     }
   ]
 }

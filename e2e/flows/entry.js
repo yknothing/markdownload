@@ -13,8 +13,8 @@ module.exports = [
     id: 'E2E-ENTRY-01',
     req: 'REQ-ENTRY-001',
     title: '点击图标打开真实 action popup（不是后台标签页）',
-    // 无头模式下 chrome.action.openPopup() 不产生页面事件（浏览器不渲染 popup 宿主），
-    // 这是运行环境的限制，不是产品缺陷。所以这条必须有界面跑。
+    // 无前台焦点时 chrome.action.openPopup() 不产生 popup 页面。
+    // 运行器把这种情况记为环境限制，禁止改走后台标签页并算通过。
     requiresHeaded: true,
     async run(ctx) {
       await harness.openPage(ctx.session, ctx.sites.url('/article'));
