@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { readReleaseVersions } = require('./lib/release-version');
 
 console.log('🔍 MarkDownload Health Check');
 console.log('===========================\n');
@@ -109,7 +110,24 @@ requiredFiles.forEach(file => {
   );
 });
 
-// 4. Basic functionality test
+// 4. Release version alignment
+console.log('\n🏷  Release Version Alignment');
+console.log('-----------------------------');
+
+try {
+  const versions = readReleaseVersions(process.cwd());
+  const values = Object.values(versions);
+  const aligned = values.every(Boolean) && new Set(values).size === 1;
+  checkAndLog(
+    'package, lock, manifest, and service worker versions match',
+    aligned,
+    Object.entries(versions).map(([key, value]) => `${key}=${value}`).join(', ')
+  );
+} catch (error) {
+  checkAndLog('Release versions are readable', false, error.message);
+}
+
+// 5. Basic functionality test
 console.log('\n🧪 Basic Functionality Check');
 console.log('-----------------------------');
 
@@ -137,7 +155,7 @@ try {
   checkAndLog('Manifest.json is valid JSON', false, 'Invalid JSON format');
 }
 
-// 5. Coverage setup validation
+// 6. Coverage setup validation
 console.log('\n📊 Coverage Configuration Check');
 console.log('--------------------------------');
 
@@ -166,7 +184,7 @@ try {
   checkAndLog('Jest config is loadable', false, error.message);
 }
 
-// 6. Git and CI setup
+// 7. Git and CI setup
 console.log('\n🔧 CI/CD Setup Validation');
 console.log('--------------------------');
 
@@ -183,7 +201,7 @@ checkAndLog(
   `${fs.readdirSync('.github/workflows').length} workflows configured`
 );
 
-// 7. Environment configuration
+// 8. Environment configuration
 console.log('\n🌍 Environment Configuration');
 console.log('-----------------------------');
 
@@ -233,7 +251,10 @@ const report = {
   results
 };
 
-fs.writeFileSync('health-check-report.json', JSON.stringify(report, null, 2));
-console.log('\n📄 Report saved to: health-check-report.json');
+const reportDir = 'reports';
+fs.mkdirSync(reportDir, { recursive: true });
+const reportPath = path.join(reportDir, 'health-check-report.json');
+fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+console.log('\n📄 Report saved to: ' + reportPath);
 
 process.exit(exitCode);
