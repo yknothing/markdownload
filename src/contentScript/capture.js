@@ -265,6 +265,100 @@
     for (let i = 0; i < kids.length; i++) collectVisualNodes(kids[i], imgs, canvases, svgs);
   }
 
+  // 飞书/Lark 正文图有时不换成 blob，src 仍是文档图片流。
+  // 这个地址离开当前登录态就打不开，和 blob 一样必须在页面里收成位图。
+  const SESSION_IMAGE_RE = /\/space\/api\/box\/stream\/download\//i;
+  const SESSION_IMAGE_HOST_RE = /(?:^|\.)(?:feishu\.cn|larksuite\.com|larkoffice\.com)$/i;
+  const sessionSnapshots = new Map();
+  const sessionByUrl = new Map();
+  const sessionInflight = new Map();
+
+  function isSessionImageUrl(src) {
+    return SESSION_IMAGE_RE.test(String(src || ''));
+  }
+
+  function isContentSizedImage(img) {
+    const attrW = Number(img.getAttribute('width') || 0);
+    const attrH = Number(img.getAttribute('height') || 0);
+    if (attrW > 96 || attrH > 96) return true;
+    if ((img.naturalWidth || 0) > 96 || (img.naturalHeight || 0) > 96) return true;
+    const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : null;
+    return !!(rect && (rect.width > 96 || rect.height > 96));
+  }
+
+  function bytesToDataUrl(bytes, mime) {
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return `data:${mime};base64,${btoa(binary)}`;
+  }
+
+  async function dataUrlFromResponse(res) {
+    if (!res || !res.ok) return '';
+    const mime = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (!mime.startsWith('image/')) return '';
+    const buf = await res.arrayBuffer();
+    if (!buf || buf.byteLength < 32 || buf.byteLength > 15 * 1024 * 1024) return '';
+    return bytesToDataUrl(new Uint8Array(buf), mime);
+  }
+
+  function absoluteUrl(src) {
+    try { return new URL(src, location.href).href; } catch (_) { return src; }
+  }
+
+  async function fetchSessionImage(src) {
+    const abs = absoluteUrl(src);
+    if (sessionByUrl.has(abs)) return sessionByUrl.get(abs);
+    if (sessionInflight.has(abs)) return sessionInflight.get(abs);
+    const job = (async () => {
+      let data = '';
+      try {
+        const res = await fetch(abs, { credentials: 'include', signal: AbortSignal.timeout(8000) });
+        data = await dataUrlFromResponse(res);
+      } catch (_) {}
+      if (!data) {
+        let host = '';
+        try { host = new URL(abs).hostname; } catch (_) { host = ''; }
+        if (/^https:/i.test(abs) && SESSION_IMAGE_HOST_RE.test(host)) {
+          try {
+            const rt = globalThis.chrome && chrome.runtime;
+            if (rt && rt.sendMessage) {
+              const reply = await rt.sendMessage({ type: 'md-fetch-session-image', url: abs });
+              if (reply && reply.ok && typeof reply.dataUrl === 'string' && reply.dataUrl.startsWith('data:image/')) {
+                data = reply.dataUrl;
+              }
+            }
+          } catch (_) {}
+        }
+      }
+      if (data) sessionByUrl.set(abs, data);
+      return data;
+    })().finally(() => { sessionInflight.delete(abs); });
+    sessionInflight.set(abs, job);
+    return job;
+  }
+
+  async function prefetchSessionImages(root) {
+    const imgs = [];
+    collectVisualNodes(root || document.documentElement, imgs, [], []);
+    const jobs = [];
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i];
+      if (sessionSnapshots.has(img)) continue;
+      const src = img.currentSrc || img.getAttribute('src') || '';
+      if (!isSessionImageUrl(src)) continue;
+      if (img.getAttribute('aria-hidden') === 'true' || img.hasAttribute('hidden')) continue;
+      if (!isContentSizedImage(img)) continue;
+      jobs.push((async () => {
+        const data = await fetchSessionImage(src);
+        if (data) sessionSnapshots.set(img, data);
+      })());
+    }
+    if (jobs.length) await Promise.all(jobs);
+  }
+
   function snapshotVisuals(root) {
     const blobs = new Map();
     const failed = new Set();
@@ -277,6 +371,10 @@
 
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
+      if (sessionSnapshots.has(img)) {
+        blobs.set(img, sessionSnapshots.get(img));
+        continue;
+      }
       const cur = img.currentSrc || '';
       const attrSrc = img.getAttribute('src') || '';
       const src = cur || attrSrc;
@@ -372,6 +470,7 @@
     for (let i = 0; i < node.attributes.length; i++) {
       const a = node.attributes[i];
       let value = a.value;
+      if (blobSnapshots.has(node) && a.name !== 'src' && isSessionImageUrl(value)) continue;
       if (a.name === 'src') {
         hasSrc = true;
         if (blobSnapshots.has(node)) value = blobSnapshots.get(node);
@@ -382,6 +481,7 @@
     if (tag === 'IMG') {
       if (!hasSrc && blobSnapshots.has(node)) out.push(' src="', escAttr(blobSnapshots.get(node)), '"');
       else if (!hasSrc && blobFailures.has(node)) out.push(' src="', UNEXPORTED_IMAGE, '"');
+      if (sessionSnapshots.has(node) && blobSnapshots.has(node)) out.push(' data-md-session="1"');
       if (currentSrcMap.has(node)) out.push(' data-md-current-src="', escAttr(currentSrcMap.get(node)), '"');
     }
     out.push('>');
@@ -917,6 +1017,7 @@
     };
 
     const settleVisuals = async () => {
+      try { await prefetchSessionImages(container); } catch (_) {}
       const remaining = TIME_BUDGET_MS - (Date.now() - started);
       if (remaining > 100) await waitForImagesReady(container, Math.min(600, remaining));
     };
@@ -1021,6 +1122,7 @@
     const staticImages = Math.floor(unitImageScore(document.body || document.documentElement));
     const iframeSummary = collectIframeSummary();
 
+    try { await prefetchSessionImages(document.documentElement); } catch (_) {}
     let dom = serializeDocument();
     let captureMode = 'plain';
     let scrolledBlocks = 0;

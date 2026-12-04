@@ -148,6 +148,8 @@
     // originalSource 只保留网络地址，不能把超长位图或内联图表写回正文。
     if (imgStyle === 'base64' || imgStyle === 'noImage') return false;
     if (node && node.getAttribute && node.getAttribute('data-md-graphic') === '1') return true;
+    // 登录态图片流离开页面就失效。哪怕字节不多，也要收成文件，不能把那段地址留在正文里。
+    if (node && node.getAttribute && node.getAttribute('data-md-session') === '1') return true;
     return src.length > DATA_URL_INLINE_LIMIT;
   }
 

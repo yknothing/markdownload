@@ -129,6 +129,9 @@ class ServiceWorkerState {
                     
                 case 'download':
                     return await this.handleDownloadMessage(message, sender, sendResponse);
+
+                case 'md-fetch-session-image':
+                    return await this.handleSessionImageFetch(message, sendResponse);
                     
                 default:
                     console.warn(`⚠️ Unknown message type: ${messageType}`);
@@ -160,6 +163,51 @@ class ServiceWorkerState {
         console.log('💚 Health check passed:', status);
         sendResponse(status);
         return true;
+    }
+
+    // 页面里的 content script 跨域拉飞书图片流会被 CORS 拦住。
+    // 扩展有 host 权限，改由 service worker 带上登录态去取，并且只接受这类地址。
+    async handleSessionImageFetch(message, sendResponse) {
+        const url = String(message && message.url || '');
+        let parsed;
+        try { parsed = new URL(url); } catch (_) { parsed = null; }
+        const host = parsed ? parsed.hostname : '';
+        const allowed = parsed
+            && parsed.protocol === 'https:'
+            && /\/space\/api\/box\/stream\/download\//i.test(parsed.pathname)
+            && /(?:^|\.)(?:feishu\.cn|larksuite\.com|larkoffice\.com)$/i.test(host);
+        if (!allowed) {
+            sendResponse({ ok: false, error: 'refused' });
+            return false;
+        }
+        try {
+            const res = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(8000) });
+            if (!res.ok) {
+                sendResponse({ ok: false, error: 'http ' + res.status });
+                return false;
+            }
+            const mime = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+            if (!mime.startsWith('image/')) {
+                sendResponse({ ok: false, error: 'not image' });
+                return false;
+            }
+            const buf = await res.arrayBuffer();
+            if (!buf || buf.byteLength < 32 || buf.byteLength > 15 * 1024 * 1024) {
+                sendResponse({ ok: false, error: 'size' });
+                return false;
+            }
+            const bytes = new Uint8Array(buf);
+            let binary = '';
+            const chunk = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunk) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+            }
+            sendResponse({ ok: true, dataUrl: `data:${mime};base64,${btoa(binary)}` });
+            return true;
+        } catch (e) {
+            sendResponse({ ok: false, error: e && e.message ? e.message : 'fetch failed' });
+            return false;
+        }
     }
     
     async handleClipMessage(message, sender, sendResponse) {
