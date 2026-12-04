@@ -284,8 +284,8 @@
       "domain": "CONV",
       "priority": "P1",
       "status": "implemented",
-      "statement": "只有 blob 地址的正文图必须收成图片文件，不能把 blob 地址写进 Markdown。",
-      "acceptance": "输出不含 blob:，图片文件落在下载目录。",
+      "statement": "只有 blob 地址，或离开页面就失效的文档图片流地址的正文图，必须收成图片文件，不能把这些地址写进 Markdown。普通网络地址仍然保留。",
+      "acceptance": "输出不含 blob: 和 /space/api/box/stream/download/。图片流收成的文件落在下载目录。旁边的普通网络图仍是 http 地址。",
       "source": "capture.js snapshotBlobImages"
     },
     {

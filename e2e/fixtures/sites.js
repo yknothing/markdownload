@@ -1007,6 +1007,19 @@ const DOC_CHROME_MEASURE = `<!DOCTYPE html><html><head><title>目录不应当算
 </div>
 </article></body></html>`;
 
+// 飞书正文图有时不换成 blob，src 仍是 /space/api/box/stream/download/ 图片流。
+// 离开登录态这个地址就打不开。旁边的普通网络图必须继续留地址。
+const DOC_SESSION_IMAGES = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>登录态图片流</title></head>
+<body><article>
+<h1>登录态图片流</h1>
+<p>§SESS§ 这两张图的地址离开页面就失效，必须收成文件。第三张是普通网络图，地址要留下。</p>
+<p><img alt="封面甲" width="800" height="450" src="/space/api/box/stream/download/v2/cover/one.png?fallback_source=1&amp;height=1280&amp;width=1280"></p>
+<p><img alt="封面乙" width="800" height="450" src="/space/api/box/stream/download/v2/cover/two.png?fallback_source=1&amp;height=1280&amp;width=1280"></p>
+<p><img alt="普通网络图" src="/img/real.png" width="640" height="360"></p>
+<p>§SESS2§ 普通网络地址仍然留在正文里。</p>
+</article></body></html>`;
+
 // 短正文加超长地址。旧口径会把地址长度显示成「抓到的字」。
 const DOC_PROSE_COUNT = `<!DOCTYPE html><html><head><title>字数口径</title></head><body>
 <article>
@@ -1050,7 +1063,8 @@ const SITES = {
   '/doc-lined-code': { html: DOC_LINED_CODE, title: '行号代码与相关项目' },
   '/doc-code-shapes': { html: DOC_CODE_SHAPES, title: '代码块的几种写法' },
   '/doc-chrome-measure': { html: DOC_CHROME_MEASURE, title: '目录不应当算漏抓' },
-  '/doc-prose-count': { html: DOC_PROSE_COUNT, title: '字数口径' }
+  '/doc-prose-count': { html: DOC_PROSE_COUNT, title: '字数口径' },
+  '/doc-session-images': { html: DOC_SESSION_IMAGES, title: '登录态图片流' }
 };
 
 function startServer() {
@@ -1083,7 +1097,7 @@ function startServer() {
         const url = new URL(req.url, 'http://127.0.0.1');
         const pathname = url.pathname;
 
-        if (pathname.startsWith('/img/')) {
+        if (pathname.startsWith('/img/') || pathname.includes('/space/api/box/stream/download/')) {
           res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' });
           res.end(pathname.includes('placeholder') ? PNG_1X1 : PNG_24X24);
           return;

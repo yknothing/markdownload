@@ -1004,6 +1004,28 @@ module.exports = [
   },
 
   {
+    id: 'E2E-DOC-36',
+    req: 'REQ-CONV-017',
+    title: '离开页面就失效的文档图片流收成文件，普通网络图仍保留地址',
+    async run(ctx) {
+      const r = await ctx.convert('/doc-session-images');
+      try {
+        ctx.assert(r.file, '未产生下载文件');
+        ctx.assert(r.markdown.includes('§SESS§'), '正文丢了');
+        ctx.assert(!r.markdown.includes('/space/api/box/stream/download/'), '图片流地址写进了正文');
+        ctx.assert(r.markdown.includes('封面甲') && r.markdown.includes('封面乙'), '两张图片流的说明丢了');
+        ctx.assert(r.markdown.includes('/img/real.png'), `普通网络图没有留下地址：${r.markdown.match(/!\[[^\]]*\]\([^)]*\)/g) || '无图片'}`);
+        assertNoInlineImage(ctx, r.preview, '预览');
+        assertNoInlineImage(ctx, r.markdown, '文件');
+        ctx.assertEqual(localImageNames(r.markdown).length, 2, `应收成 2 个图片文件，实际 ${localImageNames(r.markdown).length}`);
+        await assertLocalImagesExist(ctx, r.markdown, ctx.session.downloadDir);
+      } finally {
+        await r.cleanup();
+      }
+    }
+  },
+
+  {
     id: 'E2E-DOC-35',
     req: 'REQ-NFR-009',
     title: '正文字数不计入地址；删掉长目录时不把百分比当成漏抓',
