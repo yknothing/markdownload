@@ -121,3 +121,7 @@ in my hat via the following:
 - Updates to the README (thanks @2gn and @eugenesvk !)
 
 > Previous version history is recorded in [CHANGELOG.md](./CHANGELOG.md)
+
+## License
+
+This repository is a fork of [deathau/markdownload](https://github.com/deathau/markdownload). The upstream material remains under the Apache License 2.0 (Copyright 2019 Enrico Kaack), and the upstream license text and copyright notice are kept verbatim in [LICENSE](LICENSE). Modifications and additions in this fork owned by yknothing are licensed under the MIT + NO CLAUDE License (MITNC-1.0), which is included in the same LICENSE file.
