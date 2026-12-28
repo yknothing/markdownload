@@ -50,8 +50,9 @@ module.exports = [
     async run(ctx) {
       const r = await ctx.convert('/article');
       ctx.assert(r.file, '未产生下载文件');
-      ctx.assert(/^\|\s*能力\s*\|\s*状态\s*\|$/m.test(r.markdown), '缺少 GFM 表头行');
-      ctx.assert(/^\|\s*-{3,}\s*\|\s*-{3,}\s*\|$/m.test(r.markdown), '缺少 GFM 表格分隔行');
+      // 不能用 \s：换行也算空白，拆行的表头仍会通过。
+      ctx.assert(/^\|[ \t]*能力[ \t]*\|[ \t]*状态[ \t]*\|$/m.test(r.markdown), '缺少 GFM 表头行');
+      ctx.assert(/^\|[ \t]*-{3,}[ \t]*\|[ \t]*-{3,}[ \t]*\|$/m.test(r.markdown), '缺少 GFM 表格分隔行');
       ctx.assert(r.markdown.includes('正文提取'), '表格单元格内容丢失');
     }
   },
@@ -285,6 +286,28 @@ module.exports = [
       const r = await ctx.convert('/article');
       ctx.assert(r.file, '未产生下载文件');
       ctx.assert(/^(---+|\*\*\*+|___+)\s*$/m.test(r.markdown), '没有出现分隔线');
+    }
+  },
+
+  {
+    id: 'E2E-ART-17',
+    req: 'REQ-CONV-005',
+    title: '单元格里的块级包装不能把 GFM 表格拆成多行',
+    async run(ctx) {
+      const r = await ctx.convert('/wechat-article');
+      ctx.assert(r.file, '未产生下载文件');
+      ctx.assert(r.markdown.includes('§TAIL-WX§'), '表后正文缺失');
+      // 不能用 \s：它会把换行也算进去，拆成多行的表格仍能匹配。
+      ctx.assert(
+        /^\|[ \t]*§THA§ 核心指标[ \t]*\|[ \t]*§THB§ 数据[ \t]*\|$/m.test(r.markdown),
+        '表头没有落在同一行，渲染器会把表格当成普通文本'
+      );
+      ctx.assert(/^\|[ \t]*-{3,}[ \t]*\|[ \t]*-{3,}[ \t]*\|$/m.test(r.markdown), '缺少 GFM 表格分隔行');
+      ctx.assert(
+        /^\|[ \t]*§TDA§ 支出[ \t]*\|[ \t]*§TDB§ 91亿[ \t]*\|$/m.test(r.markdown),
+        '数据行没有落在同一行，渲染器会把表格当成普通文本'
+      );
+      ctx.assert(!/^\|[ \t]*$/m.test(r.markdown), '表格行被拆成单独的竖线');
     }
   }
 ];

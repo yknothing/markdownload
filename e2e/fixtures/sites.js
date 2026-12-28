@@ -1029,8 +1029,33 @@ const DOC_PROSE_COUNT = `<!DOCTYPE html><html><head><title>字数口径</title><
 <a href="https://example.com/${'b'.repeat(400)}">链</a>
 </article></body></html>`;
 
+// 微信公众号表格：单元格文字包在 <section> 里，且表头是 tbody 第一行的 th。
+// Turndown 把 SECTION 当块级元素，GFM 若不把单元格收成一行，渲染器就认不出表。
+const WECHAT_ARTICLE = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>公众号表格文章</title></head>
+<body>
+<div id="js_content">
+  <h1>§H-WX§ 公众号表格文章</h1>
+  <p>§P-WX§ ${'这段正文用来保证提取器能认出文章主体，表格前后都要留下。'.repeat(8)}</p>
+  <table>
+    <tbody>
+      <tr>
+        <th><section><span leaf="">§THA§ 核心指标</span></section></th>
+        <th><section><span leaf="">§THB§ 数据</span></section></th>
+      </tr>
+      <tr>
+        <td><section><span leaf="">§TDA§ 支出</span></section></td>
+        <td><section><span leaf="">§TDB§ 91亿</span></section></td>
+      </tr>
+    </tbody>
+  </table>
+  <p>§TAIL-WX§ 表后正文还在。</p>
+</div>
+</body></html>`;
+
 const SITES = {
   '/article': { html: NEWS_ARTICLE, title: '芯片设计的下一站 - 示例科技媒体' },
+  '/wechat-article': { html: WECHAT_ARTICLE, title: '公众号表格文章' },
   '/doc-virtualized': { html: docVirtualized(30), title: '虚拟滚动文档 - 云文档' },
   '/doc-feishu': { html: DOC_FEISHU, title: '飞书云文档 - 异步虚拟列表' },
   '/doc-feishu-bottom': { html: DOC_FEISHU_BOTTOM, title: '飞书云文档 - 停在底部' },

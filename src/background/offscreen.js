@@ -1028,6 +1028,22 @@
     return '\n\n' + [lines[0], sep].concat(lines.slice(1)).join('\n') + '\n\n';
   }
 
+  // GFM 表格的每一行必须是单行。td/th 是块级元素，Turndown 不会替它们 trim；
+  // 单元格里再包一层 section/p 时，内容会变成前后带空行的多行文本。
+  // 只去掉换行：\s 还会吃掉 &nbsp;，普通单元格里的不换行空格会被改掉。
+  function flattenTableCell(content) {
+    return String(content || '')
+      .replace(/\r\n?|\n|\u2028|\u2029/g, ' ')
+      .replace(/^[ \t]+|[ \t]+$/g, '');
+  }
+
+  function gfmTableCell(content, node) {
+    const parent = node && node.parentNode;
+    const index = parent ? Array.prototype.indexOf.call(parent.childNodes, node) : 0;
+    const prefix = index === 0 ? '| ' : ' ';
+    return prefix + flattenTableCell(content) + ' |';
+  }
+
   function buildTurndownService(options, article, imageList) {
     const service = new TurndownService({
       headingStyle: options.headingStyle || 'atx',
@@ -1043,6 +1059,12 @@
 
     // GFM：表格、删除线、围栏代码块
     try { service.use(turndownPluginGfm.gfm); } catch (e) { console.warn('[offscreen] gfm 插件加载失败', e && e.message); }
+
+    // 覆盖 GFM 的单元格规则：保留行内 Markdown，但去掉会拆行的空白。
+    service.addRule('tableCellSingleLine', {
+      filter: ['th', 'td'],
+      replacement: (content, node) => gfmTableCell(content, node)
+    });
 
     // GFM 只转换「第一行全是 th」的表，其余表会原样留下 <table style=...>。
     // 飞书的网格没有表头，于是模板正文变成几万字的标签。没有表头也按单元格文本转成表。
