@@ -175,8 +175,8 @@
       "domain": "CONV",
       "priority": "P0",
       "status": "implemented",
-      "statement": "HTML 表格必须转为 GFM 表格，保留表头与分隔行。",
-      "acceptance": "输出存在 `| 列 | 列 |` 表头行与 `| --- | --- |` 分隔行。",
+      "statement": "HTML 表格必须转为 GFM 表格，保留表头与分隔行。单元格里的段落或 section 包装不能把一行拆成多行。",
+      "acceptance": "输出存在单行 `| 列 | 列 |` 表头与 `| --- | --- |` 分隔行；每个数据行也必须是单行。",
       "source": "offscreen.js:225, turndown-plugin-gfm"
     },
     {

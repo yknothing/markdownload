@@ -266,7 +266,7 @@ module.exports = [
       ctx.assert(r.markdown.includes('§CALLOUT§'), '高亮块正文缺失');
       ctx.assert(r.markdown.includes('§CELL§'), '按钮单元格正文缺失');
       ctx.assert(r.markdown.includes('§GRID§'), '无表头表格的单元格缺失');
-      ctx.assert(/^\|\s*§GRID§/m.test(r.markdown), '无表头表格没有转成 GFM');
+      ctx.assert(/^\|[ \t]*§GRID§/m.test(r.markdown), '无表头表格没有转成 GFM');
       ctx.assert(!r.markdown.includes('<table'), '表格被原样留成 HTML');
       ctx.assert(r.markdown.includes('§KEPT§'), '外壳 class 包住的正文块缺失');
       ctx.assert(r.markdown.includes('§SHORT§'), '普通段落缺失');
